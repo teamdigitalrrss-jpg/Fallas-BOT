@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reportes Casos de Uso BOT</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.0.0"></script>
+
+    <style>
+        body { background-color: #f8f9fa; }
+        .header-custom { background-color: #ee2323; color: white; padding: 20px; border-radius: 8px; margin-bottom: 30px; }
+        .btn-custom { background-color: #ee2323; color: white; border: none; }
+        .btn-custom:hover { background-color: #c41c1c; color: white; }
+        .card-header { background-color: #ee2323 !important; color: white; }
+        .table thead th { background-color: #ee2323; color: white; border-color: #ee2323; }
+        .table-striped tbody tr:nth-of-type(odd) { background-color: #fce8e8; }
+        .debug-info { background: #fff3cd; padding: 10px; border-radius: 5px; margin-bottom: 15px; font-size: 0.9rem; }
+        .file-list { margin-top: 10px; font-size: 0.9rem; }
+        .filter-indicator { font-weight: bold; margin-bottom: 10px; }
+        #csvFileInput { display: none; }
+    </style>
+</head>
+<body>
+
+<div class="container mt-5">
+    <div class="header-custom text-center">
+        <h2>📊 Reportes Casos de Uso BOT</h2>
+        <p class="mb-0">Detección exacta por frases (AND/OR) con móvil normalizado y errores</p>
+    </div>
+
+    <div class="card mb-4 shadow-sm">
+        <div class="card-header">1. Cargar Chat</div>
+        <div class="card-body text-center">
+            <button class="btn btn-custom btn-lg" id="loadChatBtn">📁 Cargar Chat</button>
+            <input type="file" class="form-control" id="csvFileInput" accept=".csv" multiple>
+            <div id="fileListContainer" class="file-list" style="display:none;">
+                <strong>Archivos seleccionados:</strong>
+                <ul id="fileList" class="list-unstyled"></ul>
+            </div>
+        </div>
+    </div>
+
+    <div class="card mb-4 shadow-sm">
+        <div class="card-header">2. Resultados (tabla muestra máx. 5 filas; descarga incluye todos)</div>
+        <div class="card-body">
+            <div id="debugInfo" class="debug-info" style="display:none;"></div>
+            <div class="filter-indicator" id="filterIndicator" style="display:none;"></div>
+            <button class="btn btn-custom mb-3" id="downloadBtn" disabled>⬇️ Descargar Excel (según filtro)</button>
+            <button class="btn btn-secondary mb-3" id="clearFilterBtn" disabled>🔄 Limpiar filtro</button>
+            <div class="table-responsive">
+                <table class="table table-striped table-hover">
+                    <thead>
+                        <tr>
+                            <th>Fecha</th>
+                            <th>Móvil</th>
+                            <th>Categoría Detectada</th>
+                            <th>Texto (Resumen)</th>
+                            <th>Error</th>
+                        </tr>
+                    </thead>
+                    <tbody id="resultTableBody">
+                        <tr><td colspan="5" class="text-center text-muted">Cargue un archivo para ver los resultados...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="card mb-4 shadow-sm">
+        <div class="card-header">3. Gráfico de Barras (Total, Errores y Activaciones Efectivas)</div>
+        <div class="card-body">
+            <canvas id="myChart" width="400" height="200"></canvas>
+        </div>
+    </div>
+</div>
+
+<script>
+    let allResults = [];
+    let allDataRows = [];
+    let myChart = null;
+    let columnInfo = null;
+    let selectedFileNames = [];
+
+    // Variables de filtro
+    let currentFilterCategory = null;
+    let currentFilterError = null;
+    let currentFilterActivation = null; // null, 'bot', 'asesor'
+
+    // Categorías con frases y condición (10 categorías)
+    const CATEGORIES = [
+        { category: "Soporte Hogar", phrases: ["Claro TV 3"], condition: "OR" },
+        { category: "Soporte Móvil", phrases: ["Llamadas 3", "necesitas asistencia 1"], condition: "AND" },
+        { category: "Suspensión por robo", phrases: ["Robo 2"], condition: "OR" },
+        { category: "Consulta de factura", phrases: ["Consultar factura 2"], condition: "OR" },
+        { category: "Renovación", phrases: ["que deseas renovar sin guiones y sin espacios"], condition: "OR" },
+        { category: "Activa tu Chip", phrases: ["*trasera de tu DUI*"], condition: "OR" },
+        { category: "Reactivación 1", phrases: ["n puede durar 5 minutos agradezco tu comprensi"], condition: "OR" },
+        { category: "Reactivación 2", phrases: ["n se encuentra en proceso, agradezco"], condition: "OR" },
+        { category: "Full Claro", phrases: ["mero de DUI sin guiones."], condition: "OR" },
+        { category: "Consumo móvil", phrases: ["n con la que deseas continuar", "Consumo"], condition: "AND" }
+    ];
+
+    // Frase de error a detectar
+    const ERROR_PHRASE = "Ha ocurrido un problema al ejecutar la acci";
+
+    // Frases para activación efectiva
+    const EFFECTIVE_PHRASE1 = "Bienvenido a Claro";
+    const EFFECTIVE_PHRASE2 = "El proceso de activaci";
+
+    // Normalizar texto
+    function normalizeForSearch(str) {
+        if (!str) return '';
+        return str.toString()
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()¿?¡!]/g, ' ')
+            .replace(/\u00A0/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    // Normalizar número de móvil
+    function normalizeMobile(movil) {
+        return movil.replace(/\D/g, '');
+    }
+
+    // Alias de columnas
+    const COLUMN_ALIASES = {
+        'remoto': ['remoto', 'esbot', 'bot', 'origen', 'remoto?', 'tiporemoto'],
+        'agente': ['agente', 'nombreagente', 'atendidopor', 'agente?'],
+        'movil': ['movil', 'móvil', 'telefono', 'teléfono', 'celular', 'numero', 'número', 'cliente', 'movilcliente'],
+        'fecha': ['fecha', 'fechahora', 'fechayhora', 'dia', 'createdat', 'timestamp'],
+        'texto': ['texto', 'mensaje', 'comentario', 'descripcion', 'conversacion', 'conversación', 'textomensaje', 'contenido']
+    };
+
+    function findColumn(headers, aliases) {
+        if (!headers || headers.length === 0) return null;
+        const normalizedHeaders = headers.map(h => normalizeForSearch(h));
+        for (let alias of aliases) {
+            const idx = normalizedHeaders.findIndex(h => h.includes(alias));
+            if (idx !== -1) return headers[idx];
+        }
+        return null;
+    }
+
+    document.getElementById('loadChatBtn').addEventListener('click', () => {
+        document.getElementById('csvFileInput').click();
+    });
+    document.getElementById('csvFileInput').addEventListener('change', handleFiles);
+    document.getElementById('clearFilterBtn').addEventListener('click', clearFilter);
+
+    async function handleFiles(event) {
+        const files = event.target.files;
+        if (!files.length) return;
+
+        selectedFileNames = Array.from(files).map(f => f.name);
+        updateFileListDisplay();
+
+        let allRows = [];
+        columnInfo = null;
+
+        for (let file of files) {
+            const text = await file.text();
+            const cleanedText = text.replace(/^\uFEFF/, '');
+            const result = Papa.parse(cleanedText, {
+                header: true,
+                skipEmptyLines: true,
+                delimiter: "",
+                encoding: "UTF-8"
+            });
+
+            if (result.data.length > 0) {
+                if (!columnInfo) {
+                    const rawHeaders = result.meta.fields || [];
+                    columnInfo = {};
+                    columnInfo.remoto = findColumn(rawHeaders, COLUMN_ALIASES.remoto);
+                    columnInfo.agente = findColumn(rawHeaders, COLUMN_ALIASES.agente);
+                    columnInfo.movil = findColumn(rawHeaders, COLUMN_ALIASES.movil);
+                    columnInfo.fecha = findColumn(rawHeaders, COLUMN_ALIASES.fecha);
+                    columnInfo.texto = findColumn(rawHeaders, COLUMN_ALIASES.texto);
+                    columnInfo.rawHeaders = rawHeaders;
+                }
+                allRows = allRows.concat(result.data);
+            }
+        }
+
+        allDataRows = allRows;
+
+        if (!columnInfo || !columnInfo.remoto || !columnInfo.agente || !columnInfo.movil || !columnInfo.fecha || !columnInfo.texto) {
+            document.getElementById('debugInfo').style.display = 'block';
+            document.getElementById('debugInfo').innerHTML = '<strong>Error:</strong> No se encontraron todas las columnas necesarias. Nombres detectados: ' + JSON.stringify(columnInfo ? columnInfo.rawHeaders : []) + '. Asegúrate de que tu CSV tenga columnas como: Remoto, Agente, Móvil, Fecha, Texto.';
+            return;
+        }
+
+        processData(allRows, columnInfo);
+        event.target.value = '';
+    }
+
+    function updateFileListDisplay() {
+        const container = document.getElementById('fileListContainer');
+        const list = document.getElementById('fileList');
+        list.innerHTML = '';
+        if (selectedFileNames.length > 0) {
+            container.style.display = 'block';
+            selectedFileNames.forEach(name => {
+                const li = document.createElement('li');
+                li.textContent = '📄 ' + name;
+                list.appendChild(li);
+            });
+        } else {
+            container.style.display = 'none';
+        }
+    }
+
+    function processData(allRows, colInfo) {
+        const debugDiv = document.getElementById('debugInfo');
+        const messages = [];
+
+        // Construir mapa de móvil -> { hasAgent: bool, hasEffective: bool } usando todos los datos
+        const mobileInfoMap = new Map();
+        allRows.forEach(row => {
+            const movilRaw = String(row[colInfo.movil] || '').trim();
+            if (!movilRaw) return;
+            const movilKey = normalizeMobile(movilRaw);
+            if (!mobileInfoMap.has(movilKey)) {
+                mobileInfoMap.set(movilKey, { hasAgent: false, hasEffective: false });
+            }
+            const info = mobileInfoMap.get(movilKey);
+
+            // Detectar si hay agente (no NA)
+            const agenteValue = String(row[colInfo.agente] || '').trim().toUpperCase();
+            const isAgentNA = ['NA', 'N/A', 'NINGUNO', 'SIN AGENTE', 'SINAGENTE', 'NO', 'NULL', ''].includes(agenteValue);
+            if (!isAgentNA) {
+                info.hasAgent = true;
+            }
+
+            // Detectar activación efectiva (ambas frases en el mismo mensaje)
+            const texto = String(row[colInfo.texto] || '');
+            const normText = normalizeForSearch(texto);
+            if (normText.includes(normalizeForSearch(EFFECTIVE_PHRASE1)) && normText.includes(normalizeForSearch(EFFECTIVE_PHRASE2))) {
+                info.hasEffective = true;
+            }
+        });
+
+        // Filtrar filas del BOT para el análisis principal
+        const botRows = allRows.filter(row => {
+            const remotoValue = String(row[colInfo.remoto] || '').trim().toLowerCase();
+            const agenteValue = String(row[colInfo.agente] || '').trim().toUpperCase();
+            const isRemotoZero = ['0', '0.0', 'false', 'no', 'n'].includes(remotoValue);
+            const isAgenteNA = ['NA', 'N/A', 'NINGUNO', 'SIN AGENTE', 'SINAGENTE', 'NO', 'NULL', ''].includes(agenteValue);
+            return isRemotoZero && isAgenteNA;
+        });
+
+        // Agrupar por móvil normalizado
+        const conversationsMap = new Map();
+        botRows.forEach(row => {
+            const movilRaw = String(row[colInfo.movil] || '').trim();
+            if (!movilRaw) return;
+            const movilKey = normalizeMobile(movilRaw);
+            const fecha = String(row[colInfo.fecha] || '').trim().split(' ')[0];
+
+            if (!conversationsMap.has(movilKey)) {
+                conversationsMap.set(movilKey, {
+                    movil: movilRaw,
+                    fecha: fecha,
+                    textos: []
+                });
+            } else {
+                if (!conversationsMap.get(movilKey).fecha) {
+                    conversationsMap.get(movilKey).fecha = fecha;
+                }
+            }
+            conversationsMap.get(movilKey).textos.push(String(row[colInfo.texto] || ''));
+        });
+
+        messages.push(`Conversaciones únicas (por móvil normalizado): ${conversationsMap.size}`);
+
+        // Depuración de frases AND
+        const soporteMovilPhrases = ["Llamadas 3", "necesitas asistencia 1"];
+        let countsSoporte = { "Llamadas 3": 0, "necesitas asistencia 1": 0 };
+        conversationsMap.forEach(conv => {
+            let hasPhrase1 = false, hasPhrase2 = false;
+            for (let text of conv.textos) {
+                const normText = normalizeForSearch(text);
+                if (normText.includes(normalizeForSearch(soporteMovilPhrases[0]))) hasPhrase1 = true;
+                if (normText.includes(normalizeForSearch(soporteMovilPhrases[1]))) hasPhrase2 = true;
+            }
+            if (hasPhrase1) countsSoporte["Llamadas 3"]++;
+            if (hasPhrase2) countsSoporte["necesitas asistencia 1"]++;
+        });
+        messages.push(`Depuración Soporte Móvil - Conversaciones con "Llamadas 3": ${countsSoporte["Llamadas 3"]}`);
+        messages.push(`Depuración Soporte Móvil - Conversaciones con "necesitas asistencia 1": ${countsSoporte["necesitas asistencia 1"]}`);
+
+        const consumoMovilPhrases = ["n con la que deseas continuar", "Consumo"];
+        let countsConsumo = { "n con la que deseas continuar": 0, "Consumo": 0 };
+        conversationsMap.forEach(conv => {
+            let hasPhrase1 = false, hasPhrase2 = false;
+            for (let text of conv.textos) {
+                const normText = normalizeForSearch(text);
+                if (normText.includes(normalizeForSearch(consumoMovilPhrases[0]))) hasPhrase1 = true;
+                if (normText.includes(normalizeForSearch(consumoMovilPhrases[1]))) hasPhrase2 = true;
+            }
+            if (hasPhrase1) countsConsumo["n con la que deseas continuar"]++;
+            if (hasPhrase2) countsConsumo["Consumo"]++;
+        });
+        messages.push(`Depuración Consumo Móvil - Conversaciones con "n con la que deseas continuar": ${countsConsumo["n con la que deseas continuar"]}`);
+        messages.push(`Depuración Consumo Móvil - Conversaciones con "Consumo": ${countsConsumo["Consumo"]}`);
+
+        const errorNorm = normalizeForSearch(ERROR_PHRASE);
+        let tempResults = [];
+
+        conversationsMap.forEach((conv, movilKey) => {
+            const hasError = conv.textos.some(text => normalizeForSearch(text).includes(errorNorm));
+
+            // Almacenar las categorías detectadas con su texto asociado
+            const detectedCategories = [];  // { category, text }
+
+            for (let cat of CATEGORIES) {
+                let matchedText = null;
+
+                if (cat.condition === 'AND') {
+                    matchedText = conv.textos.find(text => {
+                        const normText = normalizeForSearch(text);
+                        return cat.phrases.every(phrase => normText.includes(normalizeForSearch(phrase)));
+                    });
+                } else {
+                    for (let phrase of cat.phrases) {
+                        const phraseNorm = normalizeForSearch(phrase);
+                        matchedText = conv.textos.find(text => normalizeForSearch(text).includes(phraseNorm));
+                        if (matchedText) break;
+                    }
+                }
+
+                if (matchedText) {
+                    detectedCategories.push({
+                        category: cat.category,
+                        text: matchedText
+                    });
+                }
+            }
+
+            if (detectedCategories.length > 0) {
+                const mobileInfo = mobileInfoMap.get(movilKey) || { hasAgent: false, hasEffective: false };
+                // Construir el objeto de resultado
+                const categoriasStr = detectedCategories.map(d => d.category).join(' / ');
+                const textosPorCategoria = {};
+                detectedCategories.forEach(d => {
+                    textosPorCategoria[d.category] = d.text;
+                });
+
+                tempResults.push({
+                    fecha: conv.fecha,
+                    movil: conv.movil,
+                    categoria: categoriasStr,
+                    texto: detectedCategories[0].text, // texto por defecto (primera categoría)
+                    textosPorCategoria: textosPorCategoria,
+                    error: hasError,
+                    esEfectiva: mobileInfo.hasEffective,
+                    esBot: !mobileInfo.hasAgent
+                });
+            }
+        });
+
+        allResults = tempResults;
+        messages.push(`Resultados totales encontrados: ${tempResults.length}`);
+
+        // Estadísticas para gráfico (activaciones solo para Activa tu Chip)
+        const totalStats = {};
+        const errorStats = {};
+        const activBotStats = {};
+        const activAsesorStats = {};
+        CATEGORIES.forEach(cat => {
+            totalStats[cat.category] = 0;
+            errorStats[cat.category] = 0;
+            activBotStats[cat.category] = 0;
+            activAsesorStats[cat.category] = 0;
+        });
+
+        tempResults.forEach(res => {
+            res.categoria.split(' / ').forEach(cat => {
+                if (totalStats.hasOwnProperty(cat)) {
+                    totalStats[cat]++;
+                    if (res.error) errorStats[cat]++;
+                    if (cat === "Activa tu Chip" && res.esEfectiva) {
+                        if (res.esBot) activBotStats[cat]++;
+                        else activAsesorStats[cat]++;
+                    }
+                }
+            });
+        });
+
+        messages.push('Resumen por categoría (Total / Con error / Activ. BOT / Activ. Asesor):');
+        for (let cat of CATEGORIES) {
+            messages.push(`- ${cat.category}: Total ${totalStats[cat.category]}, Error ${errorStats[cat.category]}, Activ. BOT ${activBotStats[cat.category]}, Activ. Asesor ${activAsesorStats[cat.category]}`);
+        }
+
+        if (selectedFileNames.length > 0) {
+            messages.push(`Archivos procesados: ${selectedFileNames.join(', ')}`);
+        }
+
+        debugDiv.style.display = 'block';
+        debugDiv.innerHTML = '<strong>Resumen:</strong><br>' + messages.join('<br>');
+
+        // Limpiar filtros
+        currentFilterCategory = null;
+        currentFilterError = null;
+        currentFilterActivation = null;
+        updateFilterIndicator();
+        updateTable();
+        renderChart(totalStats, errorStats, activBotStats, activAsesorStats);
+    }
+
+    function getFilteredResults() {
+        return allResults.filter(row => {
+            if (currentFilterCategory) {
+                const rowCategories = row.categoria.split(' / ').map(s => s.trim());
+                if (!rowCategories.includes(currentFilterCategory)) return false;
+            }
+            if (currentFilterError !== null) {
+                if (row.error !== currentFilterError) return false;
+            }
+            if (currentFilterActivation) {
+                if (currentFilterActivation === 'bot') {
+                    if (!row.esEfectiva || !row.esBot) return false;
+                } else if (currentFilterActivation === 'asesor') {
+                    if (!row.esEfectiva || row.esBot) return false;
+                }
+            }
+            return true;
+        });
+    }
+
+    function updateTable() {
+        const filtered = getFilteredResults();
+        const tbody = document.getElementById('resultTableBody');
+        tbody.innerHTML = '';
+        if (filtered.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">No se encontraron conversaciones con los filtros actuales.</td></tr>';
+            document.getElementById('downloadBtn').disabled = true;
+        } else {
+            document.getElementById('downloadBtn').disabled = false;
+            filtered.slice(0, 5).forEach(row => {
+                // Determinar el texto a mostrar según el filtro activo
+                let textoAMostrar = row.texto; // por defecto
+                if (currentFilterCategory && row.textosPorCategoria[currentFilterCategory]) {
+                    textoAMostrar = row.textosPorCategoria[currentFilterCategory];
+                } else if (currentFilterActivation && row.categoria.includes("Activa tu Chip") && row.textosPorCategoria["Activa tu Chip"]) {
+                    textoAMostrar = row.textosPorCategoria["Activa tu Chip"];
+                }
+
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>${row.fecha}</td>
+                    <td>${row.movil}</td>
+                    <td><span class="badge bg-danger">${row.categoria}</span></td>
+                    <td class="text-truncate" style="max-width: 300px;" title="${textoAMostrar}">${textoAMostrar}</td>
+                    <td>${row.error ? '⚠️' : '✅'}</td>
+                `;
+                tbody.appendChild(tr);
+            });
+        }
+    }
+
+    function updateFilterIndicator() {
+        const indicator = document.getElementById('filterIndicator');
+        const clearBtn = document.getElementById('clearFilterBtn');
+        if (currentFilterCategory || currentFilterError !== null || currentFilterActivation) {
+            let text = `Filtro: `;
+            if (currentFilterCategory) text += `Categoría = ${currentFilterCategory}`;
+            if (currentFilterError !== null) text += `, Error = ${currentFilterError ? 'Sí' : 'No'}`;
+            if (currentFilterActivation) text += `, Activación = ${currentFilterActivation === 'bot' ? 'BOT' : 'Asesor'}`;
+            indicator.textContent = text;
+            indicator.style.display = 'block';
+            clearBtn.disabled = false;
+        } else {
+            indicator.style.display = 'none';
+            clearBtn.disabled = true;
+        }
+    }
+
+    function clearFilter() {
+        currentFilterCategory = null;
+        currentFilterError = null;
+        currentFilterActivation = null;
+        updateFilterIndicator();
+        updateTable();
+    }
+
+    function renderChart(totalStats, errorStats, activBotStats, activAsesorStats) {
+        const ctx = document.getElementById('myChart').getContext('2d');
+        if (myChart) myChart.destroy();
+
+        const categories = Object.keys(totalStats);
+        const totals = categories.map(cat => totalStats[cat]);
+        const errors = categories.map(cat => errorStats[cat]);
+        const bots = categories.map(cat => cat === "Activa tu Chip" ? activBotStats[cat] : null);
+        const asesores = categories.map(cat => cat === "Activa tu Chip" ? activAsesorStats[cat] : null);
+
+        myChart = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: categories,
+                datasets: [
+                    {
+                        label: 'Total de Casos',
+                        data: totals,
+                        backgroundColor: 'rgba(144, 238, 144, 0.7)',
+                        borderColor: 'rgba(144, 238, 144, 1)',
+                        borderWidth: 1
+                    },
+                    {
+                        label: 'Casos con Error',
+                        data: errors,
+                        backgroundColor: 'rgba(238, 35, 35, 0.7)',
+                        borderColor: 'rgba(238, 35, 35, 1)',
+                        borderWidth: 1
+                    },
+                    {
+                        label: 'Activaciones BOT',
+                        data: bots,
+                        backgroundColor: 'rgba(54, 162, 235, 0.7)',
+                        borderColor: 'rgba(54, 162, 235, 1)',
+                        borderWidth: 1
+                    },
+                    {
+                        label: 'Activación Asesor',
+                        data: asesores,
+                        backgroundColor: 'rgba(255, 159, 64, 0.7)',
+                        borderColor: 'rgba(255, 159, 64, 1)',
+                        borderWidth: 1
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                onClick: (event, elements, chart) => {
+                    if (elements.length > 0) {
+                        const element = elements[0];
+                        const datasetIndex = element.datasetIndex;
+                        const dataIndex = element.index;
+                        const category = chart.data.labels[dataIndex];
+                        const value = chart.data.datasets[datasetIndex].data[dataIndex];
+
+                        if (value === null) return; // ignorar clic en huecos
+
+                        if (datasetIndex === 0) {
+                            currentFilterCategory = category;
+                            currentFilterError = null;
+                            currentFilterActivation = null;
+                        } else if (datasetIndex === 1) {
+                            currentFilterCategory = category;
+                            currentFilterError = true;
+                            currentFilterActivation = null;
+                        } else if (datasetIndex === 2) {
+                            currentFilterCategory = "Activa tu Chip";
+                            currentFilterError = null;
+                            currentFilterActivation = 'bot';
+                        } else if (datasetIndex === 3) {
+                            currentFilterCategory = "Activa tu Chip";
+                            currentFilterError = null;
+                            currentFilterActivation = 'asesor';
+                        }
+                        updateFilterIndicator();
+                        updateTable();
+                    }
+                },
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        ticks: { precision: 0 }
+                    }
+                },
+                plugins: {
+                    datalabels: {
+                        anchor: 'end',
+                        align: 'end',
+                        color: '#000',
+                        font: { weight: 'bold', size: 12 },
+                        formatter: (value) => value !== null ? value : ''
+                    }
+                }
+            },
+            plugins: [ChartDataLabels]
+        });
+    }
+
+    document.getElementById('downloadBtn').addEventListener('click', () => {
+        const filtered = getFilteredResults();
+        if (filtered.length === 0) { alert('No hay datos para exportar.'); return; }
+        // Para la descarga, también incluimos el texto mostrado según filtro
+        const dataForExport = filtered.map(row => {
+            let textoAMostrar = row.texto;
+            if (currentFilterCategory && row.textosPorCategoria[currentFilterCategory]) {
+                textoAMostrar = row.textosPorCategoria[currentFilterCategory];
+            } else if (currentFilterActivation && row.categoria.includes("Activa tu Chip") && row.textosPorCategoria["Activa tu Chip"]) {
+                textoAMostrar = row.textosPorCategoria["Activa tu Chip"];
+            }
+            return {
+                Fecha: row.fecha,
+                Móvil: row.movil,
+                Categoría: row.categoria,
+                Texto: textoAMostrar,
+                Error: row.error ? 'Sí' : 'No'
+            };
+        });
+        const ws = XLSX.utils.json_to_sheet(dataForExport);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, "Resultados");
+        XLSX.writeFile(wb, "resultados_conversaciones.xlsx");
+    });
+</script>
+
+</body>
+</html>
