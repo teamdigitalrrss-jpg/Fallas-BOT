@@ -11,14 +11,14 @@
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.0.0"></script>
 
     <style>
-        body { background-color: #f8f9fa; }
-        .header-custom { background-color: #ee2323; color: white; padding: 20px; border-radius: 8px; margin-bottom: 30px; }
-        .btn-custom { background-color: #ee2323; color: white; border: none; }
-        .btn-custom:hover { background-color: #c41c1c; color: white; }
-        .card-header { background-color: #ee2323 !important; color: white; }
-        .table thead th { background-color: #ee2323; color: white; border-color: #ee2323; }
-        .table-striped tbody tr:nth-of-type(odd) { background-color: #fce8e8; }
-        .debug-info { background: #fff3cd; padding: 10px; border-radius: 5px; margin-bottom: 15px; font-size: 0.9rem; }
+        body { background-color: #fdf8e7; } /* fondo general muy claro */
+        .header-custom { background-color: #f3e9be; color: #000; padding: 20px; border-radius: 8px; margin-bottom: 30px; }
+        .btn-custom { background-color: #f3e9be; color: #000; border: none; }
+        .btn-custom:hover { background-color: #ffffff; color: #000; }
+        .card-header { background-color: #f3e9be !important; color: #000; }
+        .table thead th { background-color: #f3e9be; color: #000; border-color: #f3e9be; }
+        .table-striped tbody tr:nth-of-type(odd) { background-color: #faf3d7; }
+        .debug-info { background: #f3e9be; padding: 10px; border-radius: 5px; margin-bottom: 15px; font-size: 0.9rem; }
         .file-list { margin-top: 10px; font-size: 0.9rem; }
         .filter-indicator { font-weight: bold; margin-bottom: 10px; }
         #csvFileInput { display: none; }
@@ -232,14 +232,12 @@
             }
             const info = mobileInfoMap.get(movilKey);
 
-            // Detectar si hay agente (no NA)
             const agenteValue = String(row[colInfo.agente] || '').trim().toUpperCase();
             const isAgentNA = ['NA', 'N/A', 'NINGUNO', 'SIN AGENTE', 'SINAGENTE', 'NO', 'NULL', ''].includes(agenteValue);
             if (!isAgentNA) {
                 info.hasAgent = true;
             }
 
-            // Detectar activación efectiva (ambas frases en el mismo mensaje)
             const texto = String(row[colInfo.texto] || '');
             const normText = normalizeForSearch(texto);
             if (normText.includes(normalizeForSearch(EFFECTIVE_PHRASE1)) && normText.includes(normalizeForSearch(EFFECTIVE_PHRASE2))) {
@@ -317,7 +315,6 @@
         conversationsMap.forEach((conv, movilKey) => {
             const hasError = conv.textos.some(text => normalizeForSearch(text).includes(errorNorm));
 
-            // Almacenar las categorías detectadas con su texto asociado
             const detectedCategories = [];  // { category, text }
 
             for (let cat of CATEGORIES) {
@@ -346,7 +343,6 @@
 
             if (detectedCategories.length > 0) {
                 const mobileInfo = mobileInfoMap.get(movilKey) || { hasAgent: false, hasEffective: false };
-                // Construir el objeto de resultado
                 const categoriasStr = detectedCategories.map(d => d.category).join(' / ');
                 const textosPorCategoria = {};
                 detectedCategories.forEach(d => {
@@ -357,7 +353,7 @@
                     fecha: conv.fecha,
                     movil: conv.movil,
                     categoria: categoriasStr,
-                    texto: detectedCategories[0].text, // texto por defecto (primera categoría)
+                    texto: detectedCategories[0].text,
                     textosPorCategoria: textosPorCategoria,
                     error: hasError,
                     esEfectiva: mobileInfo.hasEffective,
@@ -369,7 +365,7 @@
         allResults = tempResults;
         messages.push(`Resultados totales encontrados: ${tempResults.length}`);
 
-        // Estadísticas para gráfico (activaciones solo para Activa tu Chip)
+        // Estadísticas para gráfico
         const totalStats = {};
         const errorStats = {};
         const activBotStats = {};
@@ -445,8 +441,7 @@
         } else {
             document.getElementById('downloadBtn').disabled = false;
             filtered.slice(0, 5).forEach(row => {
-                // Determinar el texto a mostrar según el filtro activo
-                let textoAMostrar = row.texto; // por defecto
+                let textoAMostrar = row.texto;
                 if (currentFilterCategory && row.textosPorCategoria[currentFilterCategory]) {
                     textoAMostrar = row.textosPorCategoria[currentFilterCategory];
                 } else if (currentFilterActivation && row.categoria.includes("Activa tu Chip") && row.textosPorCategoria["Activa tu Chip"]) {
@@ -546,7 +541,7 @@
                         const category = chart.data.labels[dataIndex];
                         const value = chart.data.datasets[datasetIndex].data[dataIndex];
 
-                        if (value === null) return; // ignorar clic en huecos
+                        if (value === null) return;
 
                         if (datasetIndex === 0) {
                             currentFilterCategory = category;
@@ -592,7 +587,6 @@
     document.getElementById('downloadBtn').addEventListener('click', () => {
         const filtered = getFilteredResults();
         if (filtered.length === 0) { alert('No hay datos para exportar.'); return; }
-        // Para la descarga, también incluimos el texto mostrado según filtro
         const dataForExport = filtered.map(row => {
             let textoAMostrar = row.texto;
             if (currentFilterCategory && row.textosPorCategoria[currentFilterCategory]) {
