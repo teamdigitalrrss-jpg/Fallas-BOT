@@ -11,7 +11,7 @@
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.0.0"></script>
 
     <style>
-        body { background-color: #fdf8e7; } /* fondo general muy claro */
+        body { background-color: #fdf8e7; }
         .header-custom { background-color: #f3e9be; color: #000; padding: 20px; border-radius: 8px; margin-bottom: 30px; }
         .btn-custom { background-color: #f3e9be; color: #000; border: none; }
         .btn-custom:hover { background-color: #ffffff; color: #000; }
@@ -22,6 +22,7 @@
         .file-list { margin-top: 10px; font-size: 0.9rem; }
         .filter-indicator { font-weight: bold; margin-bottom: 10px; }
         #csvFileInput { display: none; }
+        .search-container { margin-bottom: 15px; }
     </style>
 </head>
 <body>
@@ -49,6 +50,10 @@
         <div class="card-body">
             <div id="debugInfo" class="debug-info" style="display:none;"></div>
             <div class="filter-indicator" id="filterIndicator" style="display:none;"></div>
+            <div class="search-container">
+                <label for="textSearch"><strong>Fallas BOT o palabras clave:</strong></label>
+                <input type="text" id="textSearch" class="form-control" placeholder="Ej: ocurrido un problema">
+            </div>
             <button class="btn btn-custom mb-3" id="downloadBtn" disabled>⬇️ Descargar Excel (según filtro)</button>
             <button class="btn btn-secondary mb-3" id="clearFilterBtn" disabled>🔄 Limpiar filtro</button>
             <div class="table-responsive">
@@ -60,10 +65,11 @@
                             <th>Categoría Detectada</th>
                             <th>Texto (Resumen)</th>
                             <th>Error</th>
+                            <th>Time Out</th>
                         </tr>
                     </thead>
                     <tbody id="resultTableBody">
-                        <tr><td colspan="5" class="text-center text-muted">Cargue un archivo para ver los resultados...</td></tr>
+                        <tr><td colspan="6" class="text-center text-muted">Cargue un archivo para ver los resultados...</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -71,7 +77,7 @@
     </div>
 
     <div class="card mb-4 shadow-sm">
-        <div class="card-header">3. Gráfico de Barras (Total, Errores y Activaciones Efectivas)</div>
+        <div class="card-header">3. Gráfico de Barras (Total, Errores, Time Out y Activaciones Efectivas)</div>
         <div class="card-body">
             <canvas id="myChart" width="400" height="200"></canvas>
         </div>
@@ -85,12 +91,12 @@
     let columnInfo = null;
     let selectedFileNames = [];
 
-    // Variables de filtro
     let currentFilterCategory = null;
     let currentFilterError = null;
-    let currentFilterActivation = null; // null, 'bot', 'asesor'
+    let currentFilterActivation = null; // 'bot', 'asesor', 'asesor_fuera'
+    let currentFilterTimeOut = null;
+    let searchText = '';
 
-    // Categorías con frases y condición (10 categorías)
     const CATEGORIES = [
         { category: "Soporte Hogar", phrases: ["Claro TV 3"], condition: "OR" },
         { category: "Soporte Móvil", phrases: ["Llamadas 3", "necesitas asistencia 1"], condition: "AND" },
@@ -104,19 +110,15 @@
         { category: "Consumo móvil", phrases: ["n con la que deseas continuar", "Consumo"], condition: "AND" }
     ];
 
-    // Frase de error a detectar
     const ERROR_PHRASE = "Ha ocurrido un problema al ejecutar la acci";
-
-    // Frases para activación efectiva
     const EFFECTIVE_PHRASE1 = "Bienvenido a Claro";
     const EFFECTIVE_PHRASE2 = "El proceso de activaci";
+    const TIMEOUT_PHRASE1 = "Lo sentimos";
+    const TIMEOUT_PHRASE2 = "el tiempo de espera ha finalizado";
 
-    // Normalizar texto
     function normalizeForSearch(str) {
         if (!str) return '';
-        return str.toString()
-            .toLowerCase()
-            .normalize('NFD')
+        return str.toString().toLowerCase().normalize('NFD')
             .replace(/[\u0300-\u036f]/g, '')
             .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()¿?¡!]/g, ' ')
             .replace(/\u00A0/g, ' ')
@@ -124,12 +126,8 @@
             .trim();
     }
 
-    // Normalizar número de móvil
-    function normalizeMobile(movil) {
-        return movil.replace(/\D/g, '');
-    }
+    function normalizeMobile(movil) { return movil.replace(/\D/g, ''); }
 
-    // Alias de columnas
     const COLUMN_ALIASES = {
         'remoto': ['remoto', 'esbot', 'bot', 'origen', 'remoto?', 'tiporemoto'],
         'agente': ['agente', 'nombreagente', 'atendidopor', 'agente?'],
@@ -139,7 +137,7 @@
     };
 
     function findColumn(headers, aliases) {
-        if (!headers || headers.length === 0) return null;
+        if (!headers || !headers.length) return null;
         const normalizedHeaders = headers.map(h => normalizeForSearch(h));
         for (let alias of aliases) {
             const idx = normalizedHeaders.findIndex(h => h.includes(alias));
@@ -148,52 +146,43 @@
         return null;
     }
 
-    document.getElementById('loadChatBtn').addEventListener('click', () => {
-        document.getElementById('csvFileInput').click();
-    });
+    document.getElementById('loadChatBtn').addEventListener('click', () => document.getElementById('csvFileInput').click());
     document.getElementById('csvFileInput').addEventListener('change', handleFiles);
     document.getElementById('clearFilterBtn').addEventListener('click', clearFilter);
+    document.getElementById('textSearch').addEventListener('input', e => { searchText = e.target.value.trim(); updateTable(); });
 
     async function handleFiles(event) {
         const files = event.target.files;
         if (!files.length) return;
-
         selectedFileNames = Array.from(files).map(f => f.name);
         updateFileListDisplay();
 
         let allRows = [];
         columnInfo = null;
-
         for (let file of files) {
             const text = await file.text();
             const cleanedText = text.replace(/^\uFEFF/, '');
-            const result = Papa.parse(cleanedText, {
-                header: true,
-                skipEmptyLines: true,
-                delimiter: "",
-                encoding: "UTF-8"
-            });
-
+            const result = Papa.parse(cleanedText, { header: true, skipEmptyLines: true, delimiter: "", encoding: "UTF-8" });
             if (result.data.length > 0) {
                 if (!columnInfo) {
                     const rawHeaders = result.meta.fields || [];
-                    columnInfo = {};
-                    columnInfo.remoto = findColumn(rawHeaders, COLUMN_ALIASES.remoto);
-                    columnInfo.agente = findColumn(rawHeaders, COLUMN_ALIASES.agente);
-                    columnInfo.movil = findColumn(rawHeaders, COLUMN_ALIASES.movil);
-                    columnInfo.fecha = findColumn(rawHeaders, COLUMN_ALIASES.fecha);
-                    columnInfo.texto = findColumn(rawHeaders, COLUMN_ALIASES.texto);
-                    columnInfo.rawHeaders = rawHeaders;
+                    columnInfo = {
+                        remoto: findColumn(rawHeaders, COLUMN_ALIASES.remoto),
+                        agente: findColumn(rawHeaders, COLUMN_ALIASES.agente),
+                        movil: findColumn(rawHeaders, COLUMN_ALIASES.movil),
+                        fecha: findColumn(rawHeaders, COLUMN_ALIASES.fecha),
+                        texto: findColumn(rawHeaders, COLUMN_ALIASES.texto),
+                        rawHeaders: rawHeaders
+                    };
                 }
                 allRows = allRows.concat(result.data);
             }
         }
 
         allDataRows = allRows;
-
         if (!columnInfo || !columnInfo.remoto || !columnInfo.agente || !columnInfo.movil || !columnInfo.fecha || !columnInfo.texto) {
             document.getElementById('debugInfo').style.display = 'block';
-            document.getElementById('debugInfo').innerHTML = '<strong>Error:</strong> No se encontraron todas las columnas necesarias. Nombres detectados: ' + JSON.stringify(columnInfo ? columnInfo.rawHeaders : []) + '. Asegúrate de que tu CSV tenga columnas como: Remoto, Agente, Móvil, Fecha, Texto.';
+            document.getElementById('debugInfo').innerHTML = '<strong>Error:</strong> No se encontraron todas las columnas necesarias.';
             return;
         }
 
@@ -221,31 +210,48 @@
         const debugDiv = document.getElementById('debugInfo');
         const messages = [];
 
-        // Construir mapa de móvil -> { hasAgent: bool, hasEffective: bool } usando todos los datos
+        // 1. Información por móvil (activaciones, time out, errores)
         const mobileInfoMap = new Map();
         allRows.forEach(row => {
             const movilRaw = String(row[colInfo.movil] || '').trim();
             if (!movilRaw) return;
             const movilKey = normalizeMobile(movilRaw);
             if (!mobileInfoMap.has(movilKey)) {
-                mobileInfoMap.set(movilKey, { hasAgent: false, hasEffective: false });
+                mobileInfoMap.set(movilKey, { 
+                    hasEffectiveByBot: false, 
+                    hasEffectiveByAsesor: false, 
+                    hasTimeOut: false, 
+                    isActivaChip: false,
+                    activationText: '',
+                    firstFecha: ''
+                });
             }
             const info = mobileInfoMap.get(movilKey);
-
             const agenteValue = String(row[colInfo.agente] || '').trim().toUpperCase();
             const isAgentNA = ['NA', 'N/A', 'NINGUNO', 'SIN AGENTE', 'SINAGENTE', 'NO', 'NULL', ''].includes(agenteValue);
-            if (!isAgentNA) {
-                info.hasAgent = true;
-            }
-
             const texto = String(row[colInfo.texto] || '');
             const normText = normalizeForSearch(texto);
-            if (normText.includes(normalizeForSearch(EFFECTIVE_PHRASE1)) && normText.includes(normalizeForSearch(EFFECTIVE_PHRASE2))) {
-                info.hasEffective = true;
+            const fecha = String(row[colInfo.fecha] || '').trim().split(' ')[0];
+            if (!info.firstFecha) info.firstFecha = fecha;
+
+            const esActivacionEfectiva = normText.includes(normalizeForSearch(EFFECTIVE_PHRASE1)) && normText.includes(normalizeForSearch(EFFECTIVE_PHRASE2));
+            if (esActivacionEfectiva) {
+                if (isAgentNA) {
+                    info.hasEffectiveByBot = true;
+                } else {
+                    info.hasEffectiveByAsesor = true;
+                    if (!info.activationText) info.activationText = texto; // guardar texto de activación asesor
+                }
+            }
+            if (normText.includes(normalizeForSearch(TIMEOUT_PHRASE1)) && normText.includes(normalizeForSearch(TIMEOUT_PHRASE2))) {
+                info.hasTimeOut = true;
+            }
+            if (normText.includes(normalizeForSearch("*trasera de tu DUI*"))) {
+                info.isActivaChip = true;
             }
         });
 
-        // Filtrar filas del BOT para el análisis principal
+        // 2. Solo filas BOT para análisis de categorías
         const botRows = allRows.filter(row => {
             const remotoValue = String(row[colInfo.remoto] || '').trim().toLowerCase();
             const agenteValue = String(row[colInfo.agente] || '').trim().toUpperCase();
@@ -254,31 +260,23 @@
             return isRemotoZero && isAgenteNA;
         });
 
-        // Agrupar por móvil normalizado
         const conversationsMap = new Map();
         botRows.forEach(row => {
             const movilRaw = String(row[colInfo.movil] || '').trim();
             if (!movilRaw) return;
             const movilKey = normalizeMobile(movilRaw);
             const fecha = String(row[colInfo.fecha] || '').trim().split(' ')[0];
-
             if (!conversationsMap.has(movilKey)) {
-                conversationsMap.set(movilKey, {
-                    movil: movilRaw,
-                    fecha: fecha,
-                    textos: []
-                });
+                conversationsMap.set(movilKey, { movil: movilRaw, fecha, textos: [] });
             } else {
-                if (!conversationsMap.get(movilKey).fecha) {
-                    conversationsMap.get(movilKey).fecha = fecha;
-                }
+                if (!conversationsMap.get(movilKey).fecha) conversationsMap.get(movilKey).fecha = fecha;
             }
             conversationsMap.get(movilKey).textos.push(String(row[colInfo.texto] || ''));
         });
 
         messages.push(`Conversaciones únicas (por móvil normalizado): ${conversationsMap.size}`);
 
-        // Depuración de frases AND
+        // Depuración opcional (se mantiene igual)
         const soporteMovilPhrases = ["Llamadas 3", "necesitas asistencia 1"];
         let countsSoporte = { "Llamadas 3": 0, "necesitas asistencia 1": 0 };
         conversationsMap.forEach(conv => {
@@ -315,11 +313,10 @@
         conversationsMap.forEach((conv, movilKey) => {
             const hasError = conv.textos.some(text => normalizeForSearch(text).includes(errorNorm));
 
-            const detectedCategories = [];  // { category, text }
+            const detectedCategories = [];
 
             for (let cat of CATEGORIES) {
                 let matchedText = null;
-
                 if (cat.condition === 'AND') {
                     matchedText = conv.textos.find(text => {
                         const normText = normalizeForSearch(text);
@@ -332,32 +329,33 @@
                         if (matchedText) break;
                     }
                 }
-
-                if (matchedText) {
-                    detectedCategories.push({
-                        category: cat.category,
-                        text: matchedText
-                    });
-                }
+                if (matchedText) detectedCategories.push({ category: cat.category, text: matchedText });
             }
 
-            if (detectedCategories.length > 0) {
-                const mobileInfo = mobileInfoMap.get(movilKey) || { hasAgent: false, hasEffective: false };
-                const categoriasStr = detectedCategories.map(d => d.category).join(' / ');
-                const textosPorCategoria = {};
-                detectedCategories.forEach(d => {
-                    textosPorCategoria[d.category] = d.text;
-                });
+            const mobileInfo = mobileInfoMap.get(movilKey) || { hasEffectiveByBot: false, hasEffectiveByAsesor: false, hasTimeOut: false, isActivaChip: false, activationText: '' };
+            const categoriasStr = detectedCategories.length > 0 ? detectedCategories.map(d => d.category).join(' / ') : 'Sin categoría';
+            const textosPorCategoria = {};
+            detectedCategories.forEach(d => textosPorCategoria[d.category] = d.text);
+            if (detectedCategories.length === 0 && mobileInfo.activationText) {
+                textosPorCategoria['Sin categoría'] = mobileInfo.activationText;
+            }
 
+            let tipoActivacion = null;
+            if (mobileInfo.hasEffectiveByAsesor) tipoActivacion = 'asesor';
+            else if (mobileInfo.hasEffectiveByBot) tipoActivacion = 'bot';
+
+            // Incluir conversaciones con categoría o con activación de asesor fuera
+            if (detectedCategories.length > 0 || (mobileInfo.hasEffectiveByAsesor && !mobileInfo.isActivaChip)) {
                 tempResults.push({
-                    fecha: conv.fecha,
+                    fecha: conv.fecha || mobileInfo.firstFecha,
                     movil: conv.movil,
                     categoria: categoriasStr,
-                    texto: detectedCategories[0].text,
-                    textosPorCategoria: textosPorCategoria,
+                    texto: detectedCategories.length > 0 ? detectedCategories[0].text : mobileInfo.activationText,
+                    textosPorCategoria,
                     error: hasError,
-                    esEfectiva: mobileInfo.hasEffective,
-                    esBot: !mobileInfo.hasAgent
+                    timeOut: mobileInfo.hasTimeOut,
+                    tipoActivacion,
+                    esActivaChip: mobileInfo.isActivaChip
                 });
             }
         });
@@ -366,69 +364,79 @@
         messages.push(`Resultados totales encontrados: ${tempResults.length}`);
 
         // Estadísticas para gráfico
-        const totalStats = {};
-        const errorStats = {};
-        const activBotStats = {};
-        const activAsesorStats = {};
+        const totalStats = {}, errorStats = {}, timeOutStats = {};
+        const activBotStats = {}, activAsesorStats = {}, activAsesorFueraStats = {};
         CATEGORIES.forEach(cat => {
             totalStats[cat.category] = 0;
             errorStats[cat.category] = 0;
+            timeOutStats[cat.category] = 0;
             activBotStats[cat.category] = 0;
             activAsesorStats[cat.category] = 0;
+            activAsesorFueraStats[cat.category] = 0;
         });
+
+        // Contar activaciones de asesor fuera (no DUI)
+        let totalActivAsesorFuera = 0;
+        tempResults.forEach(res => {
+            if (res.tipoActivacion === 'asesor' && !res.esActivaChip) {
+                totalActivAsesorFuera++;
+            }
+        });
+        activAsesorFueraStats["Activa tu Chip"] = totalActivAsesorFuera;
 
         tempResults.forEach(res => {
             res.categoria.split(' / ').forEach(cat => {
                 if (totalStats.hasOwnProperty(cat)) {
                     totalStats[cat]++;
                     if (res.error) errorStats[cat]++;
-                    if (cat === "Activa tu Chip" && res.esEfectiva) {
-                        if (res.esBot) activBotStats[cat]++;
-                        else activAsesorStats[cat]++;
+                    if (res.timeOut) timeOutStats[cat]++;
+                    if (cat === "Activa tu Chip") {
+                        if (res.tipoActivacion === 'bot') activBotStats[cat]++;
+                        else if (res.tipoActivacion === 'asesor' && res.esActivaChip) activAsesorStats[cat]++;
+                        // Fuera ya se contó globalmente
                     }
                 }
             });
         });
 
-        messages.push('Resumen por categoría (Total / Con error / Activ. BOT / Activ. Asesor):');
+        messages.push(`Activaciones Asesor (Fuera): ${totalActivAsesorFuera}`);
+        messages.push('Resumen por categoría (Total / Error / Time Out / Activ. BOT / Activ. Asesor / Activ. Asesor Fuera):');
         for (let cat of CATEGORIES) {
-            messages.push(`- ${cat.category}: Total ${totalStats[cat.category]}, Error ${errorStats[cat.category]}, Activ. BOT ${activBotStats[cat.category]}, Activ. Asesor ${activAsesorStats[cat.category]}`);
+            messages.push(`- ${cat.category}: Total ${totalStats[cat.category]}, Error ${errorStats[cat.category]}, TimeOut ${timeOutStats[cat.category]}, Activ. BOT ${activBotStats[cat.category]}, Activ. Asesor ${activAsesorStats[cat.category]}, Activ. Asesor Fuera ${activAsesorFueraStats[cat.category]}`);
         }
 
-        if (selectedFileNames.length > 0) {
-            messages.push(`Archivos procesados: ${selectedFileNames.join(', ')}`);
-        }
+        if (selectedFileNames.length > 0) messages.push(`Archivos procesados: ${selectedFileNames.join(', ')}`);
 
         debugDiv.style.display = 'block';
         debugDiv.innerHTML = '<strong>Resumen:</strong><br>' + messages.join('<br>');
 
-        // Limpiar filtros
-        currentFilterCategory = null;
-        currentFilterError = null;
-        currentFilterActivation = null;
-        updateFilterIndicator();
-        updateTable();
-        renderChart(totalStats, errorStats, activBotStats, activAsesorStats);
+        currentFilterCategory = null; currentFilterError = null; currentFilterActivation = null; currentFilterTimeOut = null;
+        searchText = ''; document.getElementById('textSearch').value = '';
+        updateFilterIndicator(); updateTable();
+        renderChart(totalStats, errorStats, timeOutStats, activBotStats, activAsesorStats, activAsesorFueraStats);
     }
 
     function getFilteredResults() {
-        return allResults.filter(row => {
-            if (currentFilterCategory) {
-                const rowCategories = row.categoria.split(' / ').map(s => s.trim());
-                if (!rowCategories.includes(currentFilterCategory)) return false;
-            }
-            if (currentFilterError !== null) {
-                if (row.error !== currentFilterError) return false;
-            }
-            if (currentFilterActivation) {
-                if (currentFilterActivation === 'bot') {
-                    if (!row.esEfectiva || !row.esBot) return false;
-                } else if (currentFilterActivation === 'asesor') {
-                    if (!row.esEfectiva || row.esBot) return false;
-                }
-            }
-            return true;
-        });
+        let filtered = allResults;
+
+        if (currentFilterCategory) {
+            filtered = filtered.filter(row => row.categoria.split(' / ').map(s => s.trim()).includes(currentFilterCategory));
+        }
+        if (currentFilterError !== null) filtered = filtered.filter(row => row.error === currentFilterError);
+        if (currentFilterActivation) {
+            filtered = filtered.filter(row => {
+                if (currentFilterActivation === 'bot') return row.tipoActivacion === 'bot';
+                if (currentFilterActivation === 'asesor') return row.tipoActivacion === 'asesor' && row.esActivaChip;
+                if (currentFilterActivation === 'asesor_fuera') return row.tipoActivacion === 'asesor' && !row.esActivaChip;
+                return false;
+            });
+        }
+        if (currentFilterTimeOut !== null) filtered = filtered.filter(row => row.timeOut === currentFilterTimeOut);
+        if (searchText) {
+            const searchNorm = normalizeForSearch(searchText);
+            filtered = filtered.filter(row => Object.values(row.textosPorCategoria).some(text => normalizeForSearch(text).includes(searchNorm)));
+        }
+        return filtered;
     }
 
     function updateTable() {
@@ -436,17 +444,14 @@
         const tbody = document.getElementById('resultTableBody');
         tbody.innerHTML = '';
         if (filtered.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">No se encontraron conversaciones con los filtros actuales.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No se encontraron conversaciones con los filtros actuales.</td></tr>';
             document.getElementById('downloadBtn').disabled = true;
         } else {
             document.getElementById('downloadBtn').disabled = false;
             filtered.slice(0, 5).forEach(row => {
                 let textoAMostrar = row.texto;
-                if (currentFilterCategory && row.textosPorCategoria[currentFilterCategory]) {
-                    textoAMostrar = row.textosPorCategoria[currentFilterCategory];
-                } else if (currentFilterActivation && row.categoria.includes("Activa tu Chip") && row.textosPorCategoria["Activa tu Chip"]) {
-                    textoAMostrar = row.textosPorCategoria["Activa tu Chip"];
-                }
+                if (currentFilterCategory && row.textosPorCategoria[currentFilterCategory]) textoAMostrar = row.textosPorCategoria[currentFilterCategory];
+                else if (currentFilterActivation === 'asesor_fuera' && row.textosPorCategoria['Sin categoría']) textoAMostrar = row.textosPorCategoria['Sin categoría'];
 
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
@@ -455,6 +460,7 @@
                     <td><span class="badge bg-danger">${row.categoria}</span></td>
                     <td class="text-truncate" style="max-width: 300px;" title="${textoAMostrar}">${textoAMostrar}</td>
                     <td>${row.error ? '⚠️' : '✅'}</td>
+                    <td>${row.timeOut ? '⏰' : '✅'}</td>
                 `;
                 tbody.appendChild(tr);
             });
@@ -464,11 +470,13 @@
     function updateFilterIndicator() {
         const indicator = document.getElementById('filterIndicator');
         const clearBtn = document.getElementById('clearFilterBtn');
-        if (currentFilterCategory || currentFilterError !== null || currentFilterActivation) {
+        if (currentFilterCategory || currentFilterError !== null || currentFilterActivation || currentFilterTimeOut !== null || searchText) {
             let text = `Filtro: `;
             if (currentFilterCategory) text += `Categoría = ${currentFilterCategory}`;
             if (currentFilterError !== null) text += `, Error = ${currentFilterError ? 'Sí' : 'No'}`;
-            if (currentFilterActivation) text += `, Activación = ${currentFilterActivation === 'bot' ? 'BOT' : 'Asesor'}`;
+            if (currentFilterActivation) text += `, Activación = ${currentFilterActivation === 'bot' ? 'BOT' : currentFilterActivation === 'asesor' ? 'Asesor' : 'Asesor Fuera'}`;
+            if (currentFilterTimeOut !== null) text += `, TimeOut = ${currentFilterTimeOut ? 'Sí' : 'No'}`;
+            if (searchText) text += `, Texto contiene = "${searchText}"`;
             indicator.textContent = text;
             indicator.style.display = 'block';
             clearBtn.disabled = false;
@@ -479,102 +487,66 @@
     }
 
     function clearFilter() {
-        currentFilterCategory = null;
-        currentFilterError = null;
-        currentFilterActivation = null;
-        updateFilterIndicator();
-        updateTable();
+        currentFilterCategory = null; currentFilterError = null; currentFilterActivation = null; currentFilterTimeOut = null;
+        searchText = ''; document.getElementById('textSearch').value = '';
+        updateFilterIndicator(); updateTable();
     }
 
-    function renderChart(totalStats, errorStats, activBotStats, activAsesorStats) {
+    function renderChart(totalStats, errorStats, timeOutStats, activBotStats, activAsesorStats, activAsesorFueraStats) {
         const ctx = document.getElementById('myChart').getContext('2d');
         if (myChart) myChart.destroy();
 
         const categories = Object.keys(totalStats);
         const totals = categories.map(cat => totalStats[cat]);
         const errors = categories.map(cat => errorStats[cat]);
+        const timeOuts = categories.map(cat => timeOutStats[cat]);
         const bots = categories.map(cat => cat === "Activa tu Chip" ? activBotStats[cat] : null);
         const asesores = categories.map(cat => cat === "Activa tu Chip" ? activAsesorStats[cat] : null);
+        const asesoresFuera = categories.map(cat => cat === "Activa tu Chip" ? activAsesorFueraStats[cat] : null);
 
         myChart = new Chart(ctx, {
             type: 'bar',
             data: {
                 labels: categories,
                 datasets: [
-                    {
-                        label: 'Total de Casos',
-                        data: totals,
-                        backgroundColor: 'rgba(144, 238, 144, 0.7)',
-                        borderColor: 'rgba(144, 238, 144, 1)',
-                        borderWidth: 1
-                    },
-                    {
-                        label: 'Casos con Error',
-                        data: errors,
-                        backgroundColor: 'rgba(238, 35, 35, 0.7)',
-                        borderColor: 'rgba(238, 35, 35, 1)',
-                        borderWidth: 1
-                    },
-                    {
-                        label: 'Activaciones BOT',
-                        data: bots,
-                        backgroundColor: 'rgba(54, 162, 235, 0.7)',
-                        borderColor: 'rgba(54, 162, 235, 1)',
-                        borderWidth: 1
-                    },
-                    {
-                        label: 'Activación Asesor',
-                        data: asesores,
-                        backgroundColor: 'rgba(255, 159, 64, 0.7)',
-                        borderColor: 'rgba(255, 159, 64, 1)',
-                        borderWidth: 1
-                    }
+                    { label: 'Total de Casos', data: totals, backgroundColor: 'rgba(144,238,144,0.7)', borderColor: 'rgba(144,238,144,1)', borderWidth: 1 },
+                    { label: 'Casos con Error', data: errors, backgroundColor: 'rgba(238,35,35,0.7)', borderColor: 'rgba(238,35,35,1)', borderWidth: 1 },
+                    { label: 'Time Out', data: timeOuts, backgroundColor: 'rgba(255,165,0,0.7)', borderColor: 'rgba(255,165,0,1)', borderWidth: 1 },
+                    { label: 'Activaciones BOT', data: bots, backgroundColor: 'rgba(54,162,235,0.7)', borderColor: 'rgba(54,162,235,1)', borderWidth: 1 },
+                    { label: 'Activación Asesor', data: asesores, backgroundColor: 'rgba(255,159,64,0.7)', borderColor: 'rgba(255,159,64,1)', borderWidth: 1 },
+                    { label: 'Activación Asesor (Fuera)', data: asesoresFuera, backgroundColor: 'rgba(153,102,255,0.7)', borderColor: 'rgba(153,102,255,1)', borderWidth: 1 }
                 ]
             },
             options: {
                 responsive: true,
                 onClick: (event, elements, chart) => {
-                    if (elements.length > 0) {
-                        const element = elements[0];
-                        const datasetIndex = element.datasetIndex;
-                        const dataIndex = element.index;
-                        const category = chart.data.labels[dataIndex];
-                        const value = chart.data.datasets[datasetIndex].data[dataIndex];
+                    if (!elements.length) return;
+                    const element = elements[0];
+                    const datasetIndex = element.datasetIndex;
+                    const dataIndex = element.index;
+                    const category = chart.data.labels[dataIndex];
+                    const value = chart.data.datasets[datasetIndex].data[dataIndex];
+                    if (value === null) return;
 
-                        if (value === null) return;
-
-                        if (datasetIndex === 0) {
-                            currentFilterCategory = category;
-                            currentFilterError = null;
-                            currentFilterActivation = null;
-                        } else if (datasetIndex === 1) {
-                            currentFilterCategory = category;
-                            currentFilterError = true;
-                            currentFilterActivation = null;
-                        } else if (datasetIndex === 2) {
-                            currentFilterCategory = "Activa tu Chip";
-                            currentFilterError = null;
-                            currentFilterActivation = 'bot';
-                        } else if (datasetIndex === 3) {
-                            currentFilterCategory = "Activa tu Chip";
-                            currentFilterError = null;
-                            currentFilterActivation = 'asesor';
-                        }
-                        updateFilterIndicator();
-                        updateTable();
+                    if (datasetIndex === 0) {
+                        currentFilterCategory = category; currentFilterError = null; currentFilterActivation = null; currentFilterTimeOut = null;
+                    } else if (datasetIndex === 1) {
+                        currentFilterCategory = category; currentFilterError = true; currentFilterActivation = null; currentFilterTimeOut = null;
+                    } else if (datasetIndex === 2) {
+                        currentFilterCategory = category; currentFilterError = null; currentFilterActivation = null; currentFilterTimeOut = true;
+                    } else if (datasetIndex === 3) {
+                        currentFilterCategory = "Activa tu Chip"; currentFilterError = null; currentFilterActivation = 'bot'; currentFilterTimeOut = null;
+                    } else if (datasetIndex === 4) {
+                        currentFilterCategory = "Activa tu Chip"; currentFilterError = null; currentFilterActivation = 'asesor'; currentFilterTimeOut = null;
+                    } else if (datasetIndex === 5) {
+                        currentFilterCategory = null; currentFilterError = null; currentFilterActivation = 'asesor_fuera'; currentFilterTimeOut = null;
                     }
+                    updateFilterIndicator(); updateTable();
                 },
-                scales: {
-                    y: {
-                        beginAtZero: true,
-                        ticks: { precision: 0 }
-                    }
-                },
+                scales: { y: { beginAtZero: true, ticks: { precision: 0 } } },
                 plugins: {
                     datalabels: {
-                        anchor: 'end',
-                        align: 'end',
-                        color: '#000',
+                        anchor: 'end', align: 'end', color: '#000',
                         font: { weight: 'bold', size: 12 },
                         formatter: (value) => value !== null ? value : ''
                     }
@@ -586,20 +558,18 @@
 
     document.getElementById('downloadBtn').addEventListener('click', () => {
         const filtered = getFilteredResults();
-        if (filtered.length === 0) { alert('No hay datos para exportar.'); return; }
+        if (!filtered.length) { alert('No hay datos para exportar.'); return; }
         const dataForExport = filtered.map(row => {
             let textoAMostrar = row.texto;
-            if (currentFilterCategory && row.textosPorCategoria[currentFilterCategory]) {
-                textoAMostrar = row.textosPorCategoria[currentFilterCategory];
-            } else if (currentFilterActivation && row.categoria.includes("Activa tu Chip") && row.textosPorCategoria["Activa tu Chip"]) {
-                textoAMostrar = row.textosPorCategoria["Activa tu Chip"];
-            }
+            if (currentFilterCategory && row.textosPorCategoria[currentFilterCategory]) textoAMostrar = row.textosPorCategoria[currentFilterCategory];
+            else if (currentFilterActivation === 'asesor_fuera' && row.textosPorCategoria['Sin categoría']) textoAMostrar = row.textosPorCategoria['Sin categoría'];
             return {
                 Fecha: row.fecha,
                 Móvil: row.movil,
                 Categoría: row.categoria,
                 Texto: textoAMostrar,
-                Error: row.error ? 'Sí' : 'No'
+                Error: row.error ? 'Sí' : 'No',
+                TimeOut: row.timeOut ? 'Sí' : 'No'
             };
         });
         const ws = XLSX.utils.json_to_sheet(dataForExport);
