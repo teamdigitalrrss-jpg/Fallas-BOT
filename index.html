@@ -61,6 +61,7 @@
                     <thead>
                         <tr>
                             <th>Fecha</th>
+                            <th>Hora</th>
                             <th>Móvil</th>
                             <th>Categoría Detectada</th>
                             <th>Texto (Resumen)</th>
@@ -69,7 +70,7 @@
                         </tr>
                     </thead>
                     <tbody id="resultTableBody">
-                        <tr><td colspan="6" class="text-center text-muted">Cargue un archivo para ver los resultados...</td></tr>
+                        <tr><td colspan="7" class="text-center text-muted">Cargue un archivo para ver los resultados...</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -82,19 +83,29 @@
             <canvas id="myChart" width="400" height="200"></canvas>
         </div>
     </div>
+
+    <div class="card mb-4 shadow-sm">
+        <div class="card-header">4. Activa tu Chip por Hora del Día</div>
+        <div class="card-body">
+            <canvas id="hourlyChart" width="400" height="150"></canvas>
+        </div>
+    </div>
 </div>
 
 <script>
     let allResults = [];
     let allDataRows = [];
     let myChart = null;
+    let hourlyChart = null;
     let columnInfo = null;
     let selectedFileNames = [];
 
     let currentFilterCategory = null;
     let currentFilterError = null;
-    let currentFilterActivation = null; // 'bot', 'asesor', 'asesor_fuera'
+    let currentFilterActivation = null;
     let currentFilterTimeOut = null;
+    let currentFilterHour = null;
+    let currentFilterHourSeries = null;
     let searchText = '';
 
     const CATEGORIES = [
@@ -103,14 +114,15 @@
         { category: "Suspensión por robo", phrases: ["Robo 2"], condition: "OR" },
         { category: "Consulta de factura", phrases: ["Consultar factura 2"], condition: "OR" },
         { category: "Renovación", phrases: ["que deseas renovar sin guiones y sin espacios"], condition: "OR" },
-        { category: "Activa tu Chip", phrases: ["*trasera de tu DUI*"], condition: "OR" },
+        { category: "Activa tu Chip", phrases: ["tu Chip Claro", "completa tu documento"], condition: "AND" },
         { category: "Reactivación 1", phrases: ["n puede durar 5 minutos agradezco tu comprensi"], condition: "OR" },
         { category: "Reactivación 2", phrases: ["n se encuentra en proceso, agradezco"], condition: "OR" },
         { category: "Full Claro", phrases: ["mero de DUI sin guiones."], condition: "OR" },
         { category: "Consumo móvil", phrases: ["n con la que deseas continuar", "Consumo"], condition: "AND" }
     ];
 
-    const ERROR_PHRASE = "Ha ocurrido un problema al ejecutar la acci";
+    const ERROR_PHRASE_1 = "Ha ocurrido";
+    const ERROR_PHRASE_2 = "ejecutar la";
     const EFFECTIVE_PHRASE1 = "Bienvenido a Claro";
     const EFFECTIVE_PHRASE2 = "El proceso de activaci";
     const TIMEOUT_PHRASE1 = "Lo sentimos";
@@ -206,11 +218,22 @@
         }
     }
 
+    function extractHour(fechaStr) {
+        if (!fechaStr) return -1;
+        const parts = fechaStr.split(' ');
+        if (parts.length < 2) return -1;
+        const timePart = parts[1];
+        const hour = parseInt(timePart.split(':')[0]);
+        return isNaN(hour) ? -1 : hour;
+    }
+
     function processData(allRows, colInfo) {
         const debugDiv = document.getElementById('debugInfo');
         const messages = [];
 
-        // 1. Información por móvil (activaciones, time out, errores)
+        const errorNorm1 = normalizeForSearch(ERROR_PHRASE_1);
+        const errorNorm2 = normalizeForSearch(ERROR_PHRASE_2);
+
         const mobileInfoMap = new Map();
         allRows.forEach(row => {
             const movilRaw = String(row[colInfo.movil] || '').trim();
@@ -222,8 +245,9 @@
                     hasEffectiveByAsesor: false, 
                     hasTimeOut: false, 
                     isActivaChip: false,
+                    hasError: false,
                     activationText: '',
-                    firstFecha: ''
+                    firstFechaCompleta: ''
                 });
             }
             const info = mobileInfoMap.get(movilKey);
@@ -231,27 +255,31 @@
             const isAgentNA = ['NA', 'N/A', 'NINGUNO', 'SIN AGENTE', 'SINAGENTE', 'NO', 'NULL', ''].includes(agenteValue);
             const texto = String(row[colInfo.texto] || '');
             const normText = normalizeForSearch(texto);
-            const fecha = String(row[colInfo.fecha] || '').trim().split(' ')[0];
-            if (!info.firstFecha) info.firstFecha = fecha;
+            const fechaCompleta = String(row[colInfo.fecha] || '').trim();
+            if (!info.firstFechaCompleta) info.firstFechaCompleta = fechaCompleta;
+
+            if (normText.includes(errorNorm1) && normText.includes(errorNorm2)) {
+                info.hasError = true;
+            }
 
             const esActivacionEfectiva = normText.includes(normalizeForSearch(EFFECTIVE_PHRASE1)) && normText.includes(normalizeForSearch(EFFECTIVE_PHRASE2));
             if (esActivacionEfectiva) {
-                if (isAgentNA) {
-                    info.hasEffectiveByBot = true;
-                } else {
+                if (isAgentNA) info.hasEffectiveByBot = true;
+                else {
                     info.hasEffectiveByAsesor = true;
-                    if (!info.activationText) info.activationText = texto; // guardar texto de activación asesor
+                    if (!info.activationText) info.activationText = texto;
                 }
             }
             if (normText.includes(normalizeForSearch(TIMEOUT_PHRASE1)) && normText.includes(normalizeForSearch(TIMEOUT_PHRASE2))) {
                 info.hasTimeOut = true;
             }
-            if (normText.includes(normalizeForSearch("*trasera de tu DUI*"))) {
+            const frase1Chip = normalizeForSearch("tu Chip Claro");
+            const frase2Chip = normalizeForSearch("completa tu documento");
+            if (normText.includes(frase1Chip) && normText.includes(frase2Chip)) {
                 info.isActivaChip = true;
             }
         });
 
-        // 2. Solo filas BOT para análisis de categorías
         const botRows = allRows.filter(row => {
             const remotoValue = String(row[colInfo.remoto] || '').trim().toLowerCase();
             const agenteValue = String(row[colInfo.agente] || '').trim().toUpperCase();
@@ -265,18 +293,18 @@
             const movilRaw = String(row[colInfo.movil] || '').trim();
             if (!movilRaw) return;
             const movilKey = normalizeMobile(movilRaw);
-            const fecha = String(row[colInfo.fecha] || '').trim().split(' ')[0];
+            const fechaCompleta = String(row[colInfo.fecha] || '').trim();
             if (!conversationsMap.has(movilKey)) {
-                conversationsMap.set(movilKey, { movil: movilRaw, fecha, textos: [] });
+                conversationsMap.set(movilKey, { movil: movilRaw, fechaCompleta, textos: [] });
             } else {
-                if (!conversationsMap.get(movilKey).fecha) conversationsMap.get(movilKey).fecha = fecha;
+                if (!conversationsMap.get(movilKey).fechaCompleta) conversationsMap.get(movilKey).fechaCompleta = fechaCompleta;
             }
             conversationsMap.get(movilKey).textos.push(String(row[colInfo.texto] || ''));
         });
 
         messages.push(`Conversaciones únicas (por móvil normalizado): ${conversationsMap.size}`);
 
-        // Depuración opcional (se mantiene igual)
+        // Depuración opcional se mantiene
         const soporteMovilPhrases = ["Llamadas 3", "necesitas asistencia 1"];
         let countsSoporte = { "Llamadas 3": 0, "necesitas asistencia 1": 0 };
         conversationsMap.forEach(conv => {
@@ -307,11 +335,10 @@
         messages.push(`Depuración Consumo Móvil - Conversaciones con "n con la que deseas continuar": ${countsConsumo["n con la que deseas continuar"]}`);
         messages.push(`Depuración Consumo Móvil - Conversaciones con "Consumo": ${countsConsumo["Consumo"]}`);
 
-        const errorNorm = normalizeForSearch(ERROR_PHRASE);
         let tempResults = [];
 
         conversationsMap.forEach((conv, movilKey) => {
-            const hasError = conv.textos.some(text => normalizeForSearch(text).includes(errorNorm));
+            const mobileInfo = mobileInfoMap.get(movilKey) || { hasEffectiveByBot: false, hasEffectiveByAsesor: false, hasTimeOut: false, isActivaChip: false, hasError: false, activationText: '' };
 
             const detectedCategories = [];
 
@@ -332,7 +359,6 @@
                 if (matchedText) detectedCategories.push({ category: cat.category, text: matchedText });
             }
 
-            const mobileInfo = mobileInfoMap.get(movilKey) || { hasEffectiveByBot: false, hasEffectiveByAsesor: false, hasTimeOut: false, isActivaChip: false, activationText: '' };
             const categoriasStr = detectedCategories.length > 0 ? detectedCategories.map(d => d.category).join(' / ') : 'Sin categoría';
             const textosPorCategoria = {};
             detectedCategories.forEach(d => textosPorCategoria[d.category] = d.text);
@@ -344,15 +370,17 @@
             if (mobileInfo.hasEffectiveByAsesor) tipoActivacion = 'asesor';
             else if (mobileInfo.hasEffectiveByBot) tipoActivacion = 'bot';
 
-            // Incluir conversaciones con categoría o con activación de asesor fuera
             if (detectedCategories.length > 0 || (mobileInfo.hasEffectiveByAsesor && !mobileInfo.isActivaChip)) {
+                const fechaCompleta = conv.fechaCompleta || mobileInfo.firstFechaCompleta;
+                const hora = extractHour(fechaCompleta);
                 tempResults.push({
-                    fecha: conv.fecha || mobileInfo.firstFecha,
+                    fecha: fechaCompleta.split(' ')[0],
+                    hora: hora,
                     movil: conv.movil,
                     categoria: categoriasStr,
                     texto: detectedCategories.length > 0 ? detectedCategories[0].text : mobileInfo.activationText,
                     textosPorCategoria,
-                    error: hasError,
+                    error: mobileInfo.hasError,
                     timeOut: mobileInfo.hasTimeOut,
                     tipoActivacion,
                     esActivaChip: mobileInfo.isActivaChip
@@ -363,7 +391,6 @@
         allResults = tempResults;
         messages.push(`Resultados totales encontrados: ${tempResults.length}`);
 
-        // Estadísticas para gráfico
         const totalStats = {}, errorStats = {}, timeOutStats = {};
         const activBotStats = {}, activAsesorStats = {}, activAsesorFueraStats = {};
         CATEGORIES.forEach(cat => {
@@ -375,12 +402,9 @@
             activAsesorFueraStats[cat.category] = 0;
         });
 
-        // Contar activaciones de asesor fuera (no DUI)
         let totalActivAsesorFuera = 0;
         tempResults.forEach(res => {
-            if (res.tipoActivacion === 'asesor' && !res.esActivaChip) {
-                totalActivAsesorFuera++;
-            }
+            if (res.tipoActivacion === 'asesor' && !res.esActivaChip) totalActivAsesorFuera++;
         });
         activAsesorFueraStats["Activa tu Chip"] = totalActivAsesorFuera;
 
@@ -393,7 +417,6 @@
                     if (cat === "Activa tu Chip") {
                         if (res.tipoActivacion === 'bot') activBotStats[cat]++;
                         else if (res.tipoActivacion === 'asesor' && res.esActivaChip) activAsesorStats[cat]++;
-                        // Fuera ya se contó globalmente
                     }
                 }
             });
@@ -411,17 +434,155 @@
         debugDiv.innerHTML = '<strong>Resumen:</strong><br>' + messages.join('<br>');
 
         currentFilterCategory = null; currentFilterError = null; currentFilterActivation = null; currentFilterTimeOut = null;
+        currentFilterHour = null; currentFilterHourSeries = null;
         searchText = ''; document.getElementById('textSearch').value = '';
         updateFilterIndicator(); updateTable();
         renderChart(totalStats, errorStats, timeOutStats, activBotStats, activAsesorStats, activAsesorFueraStats);
+        renderHourlyChart(allResults.filter(r => r.esActivaChip));
+    }
+
+    function renderHourlyChart(results) {
+        const ctx = document.getElementById('hourlyChart').getContext('2d');
+        if (hourlyChart) hourlyChart.destroy();
+
+        const hours = Array.from({length: 24}, (_, i) => i);
+        const totalByHour = new Array(24).fill(0);
+        const errorByHour = new Array(24).fill(0);
+        const activBotByHour = new Array(24).fill(0);
+        const activAsesorByHour = new Array(24).fill(0);
+        const activAsesorFueraByHour = new Array(24).fill(0);
+
+        results.forEach(row => {
+            const hora = row.hora;
+            if (hora >= 0 && hora < 24) {
+                totalByHour[hora]++;
+                if (row.error) errorByHour[hora]++;
+                if (row.tipoActivacion === 'bot') activBotByHour[hora]++;
+                if (row.tipoActivacion === 'asesor' && row.esActivaChip) activAsesorByHour[hora]++;
+                if (row.tipoActivacion === 'asesor' && !row.esActivaChip) activAsesorFueraByHour[hora]++;
+            }
+        });
+
+        hourlyChart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: hours.map(h => `${h}:00`),
+                datasets: [
+                    {
+                        label: 'Total de Casos',
+                        data: totalByHour,
+                        borderColor: 'rgba(144, 238, 144, 1)',
+                        backgroundColor: 'rgba(144, 238, 144, 0.1)',
+                        fill: true,
+                        tension: 0.3,
+                        pointRadius: 3,
+                        pointBackgroundColor: 'rgba(144, 238, 144, 1)'
+                    },
+                    {
+                        label: 'Casos con Error',
+                        data: errorByHour,
+                        borderColor: 'rgba(238, 35, 35, 1)',
+                        backgroundColor: 'rgba(238, 35, 35, 0.1)',
+                        fill: true,
+                        tension: 0.3,
+                        pointRadius: 3,
+                        pointBackgroundColor: 'rgba(238, 35, 35, 1)'
+                    },
+                    {
+                        label: 'Activaciones BOT',
+                        data: activBotByHour,
+                        borderColor: 'rgba(54, 162, 235, 1)',
+                        backgroundColor: 'rgba(54, 162, 235, 0.1)',
+                        fill: true,
+                        tension: 0.3,
+                        pointRadius: 3,
+                        pointBackgroundColor: 'rgba(54, 162, 235, 1)'
+                    },
+                    {
+                        label: 'Activación Asesor',
+                        data: activAsesorByHour,
+                        borderColor: 'rgba(255, 159, 64, 1)',
+                        backgroundColor: 'rgba(255, 159, 64, 0.1)',
+                        fill: true,
+                        tension: 0.3,
+                        pointRadius: 3,
+                        pointBackgroundColor: 'rgba(255, 159, 64, 1)'
+                    },
+                    {
+                        label: 'Activación Asesor (Fuera)',
+                        data: activAsesorFueraByHour,
+                        borderColor: 'rgba(153, 102, 255, 1)',
+                        backgroundColor: 'rgba(153, 102, 255, 0.1)',
+                        fill: true,
+                        tension: 0.3,
+                        pointRadius: 3,
+                        pointBackgroundColor: 'rgba(153, 102, 255, 1)'
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                onClick: (event, elements, chart) => {
+                    if (elements.length > 0) {
+                        const element = elements[0];
+                        const dataIndex = element.index;
+                        const datasetIndex = element.datasetIndex;
+                        const hora = dataIndex;
+                        let seriesType = 'total';
+                        if (datasetIndex === 1) seriesType = 'error';
+                        else if (datasetIndex === 2) seriesType = 'bot';
+                        else if (datasetIndex === 3) seriesType = 'asesor';
+                        else if (datasetIndex === 4) seriesType = 'asesor_fuera';
+
+                        currentFilterCategory = null;
+                        currentFilterError = null;
+                        currentFilterActivation = null;
+                        currentFilterTimeOut = null;
+                        currentFilterHour = hora;
+                        currentFilterHourSeries = seriesType;
+                        searchText = '';
+                        document.getElementById('textSearch').value = '';
+                        updateFilterIndicator();
+                        updateTable();
+                    }
+                },
+                plugins: {
+                    title: { display: true, text: 'Activa tu Chip - Distribución por hora' },
+                    tooltip: { mode: 'index', intersect: false },
+                    legend: { position: 'top' }
+                },
+                scales: {
+                    y: { beginAtZero: true, ticks: { precision: 0 } },
+                    x: { title: { display: true, text: 'Hora del día' } }
+                }
+            }
+        });
     }
 
     function getFilteredResults() {
         let filtered = allResults;
 
-        if (currentFilterCategory) {
-            filtered = filtered.filter(row => row.categoria.split(' / ').map(s => s.trim()).includes(currentFilterCategory));
+        // Filtro especial por hora + serie del gráfico lineal (solo Activa tu Chip)
+        if (currentFilterHour !== null && currentFilterHourSeries !== null) {
+            filtered = filtered.filter(row => {
+                const rowCategories = row.categoria.split(' / ').map(s => s.trim());
+                return rowCategories.includes("Activa tu Chip") && row.hora === currentFilterHour;
+            });
+
+            if (currentFilterHourSeries === 'error') {
+                filtered = filtered.filter(row => row.error === true);
+            } else if (currentFilterHourSeries === 'bot') {
+                filtered = filtered.filter(row => row.tipoActivacion === 'bot');
+            } else if (currentFilterHourSeries === 'asesor') {
+                filtered = filtered.filter(row => row.tipoActivacion === 'asesor' && row.esActivaChip);
+            } else if (currentFilterHourSeries === 'asesor_fuera') {
+                filtered = filtered.filter(row => row.tipoActivacion === 'asesor' && !row.esActivaChip);
+            }
+            return filtered;
         }
+
+        // Filtros normales
+        if (currentFilterCategory) filtered = filtered.filter(row => row.categoria.split(' / ').map(s => s.trim()).includes(currentFilterCategory));
         if (currentFilterError !== null) filtered = filtered.filter(row => row.error === currentFilterError);
         if (currentFilterActivation) {
             filtered = filtered.filter(row => {
@@ -444,7 +605,7 @@
         const tbody = document.getElementById('resultTableBody');
         tbody.innerHTML = '';
         if (filtered.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No se encontraron conversaciones con los filtros actuales.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">No se encontraron conversaciones con los filtros actuales.</td></tr>';
             document.getElementById('downloadBtn').disabled = true;
         } else {
             document.getElementById('downloadBtn').disabled = false;
@@ -456,6 +617,7 @@
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
                     <td>${row.fecha}</td>
+                    <td>${row.hora >= 0 ? row.hora + ':00' : '--'}</td>
                     <td>${row.movil}</td>
                     <td><span class="badge bg-danger">${row.categoria}</span></td>
                     <td class="text-truncate" style="max-width: 300px;" title="${textoAMostrar}">${textoAMostrar}</td>
@@ -470,13 +632,24 @@
     function updateFilterIndicator() {
         const indicator = document.getElementById('filterIndicator');
         const clearBtn = document.getElementById('clearFilterBtn');
-        if (currentFilterCategory || currentFilterError !== null || currentFilterActivation || currentFilterTimeOut !== null || searchText) {
+        if (currentFilterCategory || currentFilterError !== null || currentFilterActivation || currentFilterTimeOut !== null || currentFilterHour !== null || searchText) {
             let text = `Filtro: `;
-            if (currentFilterCategory) text += `Categoría = ${currentFilterCategory}`;
-            if (currentFilterError !== null) text += `, Error = ${currentFilterError ? 'Sí' : 'No'}`;
-            if (currentFilterActivation) text += `, Activación = ${currentFilterActivation === 'bot' ? 'BOT' : currentFilterActivation === 'asesor' ? 'Asesor' : 'Asesor Fuera'}`;
-            if (currentFilterTimeOut !== null) text += `, TimeOut = ${currentFilterTimeOut ? 'Sí' : 'No'}`;
-            if (searchText) text += `, Texto contiene = "${searchText}"`;
+            if (currentFilterHour !== null && currentFilterHourSeries !== null) {
+                const seriesNames = {
+                    total: 'Total',
+                    error: 'Error',
+                    bot: 'Activaciones BOT',
+                    asesor: 'Activación Asesor',
+                    asesor_fuera: 'Activación Asesor (Fuera)'
+                };
+                text += `Hora = ${currentFilterHour}:00, Serie = ${seriesNames[currentFilterHourSeries]}, Categoría = Activa tu Chip`;
+            } else {
+                if (currentFilterCategory) text += `Categoría = ${currentFilterCategory}`;
+                if (currentFilterError !== null) text += `, Error = ${currentFilterError ? 'Sí' : 'No'}`;
+                if (currentFilterActivation) text += `, Activación = ${currentFilterActivation === 'bot' ? 'BOT' : currentFilterActivation === 'asesor' ? 'Asesor' : 'Asesor Fuera'}`;
+                if (currentFilterTimeOut !== null) text += `, TimeOut = ${currentFilterTimeOut ? 'Sí' : 'No'}`;
+                if (searchText) text += `, Texto contiene = "${searchText}"`;
+            }
             indicator.textContent = text;
             indicator.style.display = 'block';
             clearBtn.disabled = false;
@@ -487,9 +660,16 @@
     }
 
     function clearFilter() {
-        currentFilterCategory = null; currentFilterError = null; currentFilterActivation = null; currentFilterTimeOut = null;
-        searchText = ''; document.getElementById('textSearch').value = '';
-        updateFilterIndicator(); updateTable();
+        currentFilterCategory = null;
+        currentFilterError = null;
+        currentFilterActivation = null;
+        currentFilterTimeOut = null;
+        currentFilterHour = null;
+        currentFilterHourSeries = null;
+        searchText = '';
+        document.getElementById('textSearch').value = '';
+        updateFilterIndicator();
+        updateTable();
     }
 
     function renderChart(totalStats, errorStats, timeOutStats, activBotStats, activAsesorStats, activAsesorFueraStats) {
@@ -541,6 +721,8 @@
                     } else if (datasetIndex === 5) {
                         currentFilterCategory = null; currentFilterError = null; currentFilterActivation = 'asesor_fuera'; currentFilterTimeOut = null;
                     }
+                    currentFilterHour = null;
+                    currentFilterHourSeries = null;
                     updateFilterIndicator(); updateTable();
                 },
                 scales: { y: { beginAtZero: true, ticks: { precision: 0 } } },
@@ -565,6 +747,7 @@
             else if (currentFilterActivation === 'asesor_fuera' && row.textosPorCategoria['Sin categoría']) textoAMostrar = row.textosPorCategoria['Sin categoría'];
             return {
                 Fecha: row.fecha,
+                Hora: row.hora >= 0 ? row.hora + ':00' : '--',
                 Móvil: row.movil,
                 Categoría: row.categoria,
                 Texto: textoAMostrar,
