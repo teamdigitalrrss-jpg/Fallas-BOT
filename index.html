@@ -224,8 +224,6 @@
 </div>
 
 <script>
-    // ===== JavaScript sin cambios, excepto la función renderHourlyCharts y renderHourlyChart para incluir series adicionales =====
-    // Se mantiene todo el código anterior, solo se modifica renderHourlyCharts para el gráfico de Activa tu Chip.
     let allResults = [];
     let allDataRows = [];
     let myChart = null;
@@ -255,8 +253,12 @@
         { category: "Consumo móvil", phrases: ["n con la que deseas continuar", "Consumo"], condition: "AND" }
     ];
 
+    // Frases de error (combinación original y nueva)
     const ERROR_PHRASE_1 = "Ha ocurrido";
     const ERROR_PHRASE_2 = "ejecutar la";
+    const ERROR_PHRASE_3 = "producido un error";
+    const ERROR_PHRASE_4 = "mas tarde";
+
     const EFFECTIVE_PHRASE1 = "Bienvenido a Claro";
     const EFFECTIVE_PHRASE2 = "El proceso de activaci";
     const TIMEOUT_PHRASE1 = "Lo sentimos";
@@ -378,6 +380,8 @@
     function processData(allRows, colInfo) {
         const errorNorm1 = normalizeForSearch(ERROR_PHRASE_1);
         const errorNorm2 = normalizeForSearch(ERROR_PHRASE_2);
+        const errorNorm3 = normalizeForSearch(ERROR_PHRASE_3);
+        const errorNorm4 = normalizeForSearch(ERROR_PHRASE_4);
         const effNorm1 = normalizeForSearch(EFFECTIVE_PHRASE1);
         const effNorm2 = normalizeForSearch(EFFECTIVE_PHRASE2);
 
@@ -406,7 +410,11 @@
             const fechaCompleta = String(row[colInfo.fecha] || '').trim();
             if (!info.firstFechaCompleta) info.firstFechaCompleta = fechaCompleta;
 
-            if (normText.includes(errorNorm1) && normText.includes(errorNorm2)) info.hasError = true;
+            // Error: combinación original o nueva combinación
+            if ( (normText.includes(errorNorm1) && normText.includes(errorNorm2)) ||
+                 (normText.includes(errorNorm3) && normText.includes(errorNorm4)) ) {
+                info.hasError = true;
+            }
 
             const esActivacionEfectiva = normText.includes(effNorm1) && normText.includes(effNorm2);
             if (esActivacionEfectiva) {
@@ -553,7 +561,6 @@
     }
 
     function renderHourlyCharts(data) {
-        // Para Activa tu Chip se usan todos los datos filtrados, no solo los esActivaChip
         renderHourlyChart('hourlyChartChip', 'Activa tu Chip', data, ['total', 'error', 'timeout', 'bot', 'asesor', 'asesor_fuera']);
         renderHourlyChart('hourlyChartSoporte', 'Soporte Hogar', data.filter(r => r.categoria.includes('Soporte Hogar')), ['total', 'error', 'timeout']);
         renderHourlyChart('hourlyChartFactura', 'Consulta de factura', data.filter(r => r.categoria.includes('Consulta de factura')), ['total', 'error', 'timeout']);
@@ -585,7 +592,6 @@
         results.forEach(row => {
             const hora = row.hora;
             if (hora >= 0 && hora < 24) {
-                // Total de casos: solo para Activa tu Chip, contamos conversaciones esActivaChip; para otros casos se cuentan todos los que tienen categoría correspondiente (ya filtrados)
                 if (caseName === 'Activa tu Chip') {
                     if (row.esActivaChip) {
                         totalByHour[hora]++;
@@ -594,15 +600,12 @@
                         botByHour[hora] += row.effectiveByBotCount || 0;
                         asesorByHour[hora] += row.effectiveByAsesorCount || 0;
                     } else {
-                        // Activaciones asesor fuera: se agregan a la serie 'asesor_fuera'
                         asesorFueraByHour[hora] += row.effectiveByAsesorCount || 0;
                     }
                 } else {
-                    // Para otros casos, results ya están filtrados por categoría, así que todos cuentan
                     totalByHour[hora]++;
                     if (row.error) errorByHour[hora]++;
                     if (row.timeOut) timeOutByHour[hora]++;
-                    // No hay activaciones para estos gráficos
                 }
             }
         });
@@ -758,7 +761,6 @@
         if (currentFilterHour !== null && currentFilterHourSeries !== null && currentFilterHourCase !== null) {
             filtered = filtered.filter(row => {
                 const rowCategories = row.categoria.split(' / ').map(s => s.trim());
-                // Para series dentro del caso Activa tu Chip, se requiere que sea esActivaChip o categoría correspondiente
                 if (currentFilterHourCase === 'Activa tu Chip') {
                     if (currentFilterHourSeries === 'asesor_fuera') {
                         return !row.esActivaChip && row.hora === currentFilterHour;
