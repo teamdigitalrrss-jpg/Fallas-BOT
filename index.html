@@ -79,6 +79,7 @@
             color:#f0f0f0; }
         .supervisor-col { font-size:.85rem; color:#555; }
         body.dark .supervisor-col { color:#ccc; }
+        body.dark .form-select { background-color:#3a3a4d; color:#f0f0f0; border-color:#555; }
     </style>
 </head>
 <body>
@@ -197,12 +198,29 @@
             <div class="card mb-4">
                 <div class="card-header">Interacciones transferidas por hora - WhatsApp Multimedia y WhatsApp Móvil (Única vs Reincidente)</div>
                 <div class="card-body">
+                    <!-- NUEVO: Controles de filtro por rango de horas -->
+                    <div class="row mb-3 g-2 align-items-end">
+                        <div class="col-6 col-md-3">
+                            <label for="urHourFromFilter" class="form-label fw-bold mb-1" style="font-size:.85rem;">🕐 Hora desde</label>
+                            <select id="urHourFromFilter" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label for="urHourToFilter" class="form-label fw-bold mb-1" style="font-size:.85rem;">🕐 Hora hasta</label>
+                            <select id="urHourToFilter" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-12 col-md-6 d-flex align-items-end gap-2">
+                            <button class="btn btn-outline-secondary btn-sm" id="clearURHourRange">🧹 Limpiar rango de horas</button>
+                            <span id="urRangeIndicator" style="font-size:.8rem; color:#ee2323; font-weight:600; display:none;"></span>
+                        </div>
+                    </div>
+
                     <div class="row">
                         <div class="col-12 col-lg-8 mb-3 mb-lg-0">
                             <canvas id="transfersUniqueReincidenteChart"></canvas>
                             <p class="text-muted mt-2 mb-0" style="font-size:.85rem;">
                                 💡 <strong>Única</strong> = primera transferencia del día para el mismo móvil+Skill. <strong>Reincidente</strong> = siguientes.
                                 <br>🖱️ <strong>Haz clic en un punto</strong> y la gráfica mostrará SOLO esa serie. Clic de nuevo en el mismo punto para quitar el filtro.
+                                <br>🕐 Usa los selectores <strong>"Hora desde/hasta"</strong> para limitar el rango horario.
                             </p>
                             <p id="uniqueReincidenteDebug" class="mt-2 mb-0" style="font-size:.85rem;color:#555;"></p>
                         </div>
@@ -298,6 +316,9 @@
     let currentAdvisorFilter = new Set();
     let currentTransferHourFilter = null;
     let currentUniqueReincidenteFilter = null;
+    // NUEVO: rango de horas para la gráfica Única vs Reincidente
+    let currentURHourFrom = 0;
+    let currentURHourTo = 23;
 
     let supervisorMap = new Map();
     const FILTER_CASE_ERRORS_HOURLY = 'Errores por hora';
@@ -407,6 +428,15 @@
         return s.replace(/\s+/g, ' ').trim() || '(Sin skill)';
     }
 
+    // NUEVO: helpers para el rango de horas
+    function isURRangeActive() {
+        return currentURHourFrom !== 0 || currentURHourTo !== 23;
+    }
+    function passesURRange(hora) {
+        if (hora < 0 || hora >= 24) return false;
+        return hora >= currentURHourFrom && hora <= currentURHourTo;
+    }
+
     const COLUMN_ALIASES = {
         'remoto': ['remoto','esbot','bot','origen','remoto?','tiporemoto'],
         'agente': ['agente','nombreagente','atendidopor','agente?'],
@@ -452,10 +482,70 @@
     }
     loadSupervisors();
 
+    // ============ POBLAR SELECTS DEL RANGO DE HORAS ============
+    function populateURHourSelects() {
+        const fromSel = document.getElementById('urHourFromFilter');
+        const toSel = document.getElementById('urHourToFilter');
+        if (!fromSel || !toSel) return;
+        fromSel.innerHTML = '';
+        toSel.innerHTML = '';
+        for (let h = 0; h < 24; h++) {
+            const optFrom = document.createElement('option');
+            optFrom.value = h; optFrom.textContent = `${h}:00`;
+            if (h === currentURHourFrom) optFrom.selected = true;
+            fromSel.appendChild(optFrom);
+
+            const optTo = document.createElement('option');
+            optTo.value = h; optTo.textContent = `${h}:00`;
+            if (h === currentURHourTo) optTo.selected = true;
+            toSel.appendChild(optTo);
+        }
+    }
+    populateURHourSelects();
+
+    function updateURRangeIndicator() {
+        const ind = document.getElementById('urRangeIndicator');
+        if (!ind) return;
+        if (isURRangeActive()) {
+            ind.textContent = `Rango activo: ${currentURHourFrom}:00 → ${currentURHourTo}:00`;
+            ind.style.display = 'inline';
+        } else {
+            ind.style.display = 'none';
+        }
+    }
+
     // ============ LISTENERS ============
     document.getElementById('loadChatBtn').addEventListener('click', () => document.getElementById('csvFileInput').click());
     document.getElementById('csvFileInput').addEventListener('change', handleFiles);
     document.getElementById('clearFilterBtn').addEventListener('click', clearFilter);
+
+    document.getElementById('urHourFromFilter').addEventListener('change', e => {
+        currentURHourFrom = parseInt(e.target.value);
+        if (currentURHourFrom > currentURHourTo) {
+            currentURHourTo = currentURHourFrom;
+            document.getElementById('urHourToFilter').value = currentURHourTo;
+        }
+        updateURRangeIndicator();
+        renderTransfersUniqueReincidenteChart(allTransfers);
+    });
+    document.getElementById('urHourToFilter').addEventListener('change', e => {
+        currentURHourTo = parseInt(e.target.value);
+        if (currentURHourTo < currentURHourFrom) {
+            currentURHourFrom = currentURHourTo;
+            document.getElementById('urHourFromFilter').value = currentURHourFrom;
+        }
+        updateURRangeIndicator();
+        renderTransfersUniqueReincidenteChart(allTransfers);
+    });
+    document.getElementById('clearURHourRange').addEventListener('click', () => {
+        currentURHourFrom = 0;
+        currentURHourTo = 23;
+        document.getElementById('urHourFromFilter').value = 0;
+        document.getElementById('urHourToFilter').value = 23;
+        updateURRangeIndicator();
+        renderTransfersUniqueReincidenteChart(allTransfers);
+    });
+
     document.getElementById('redSocialFilter').addEventListener('change', e => {
         currentFilterRedSocial = e.target.value;
         updateFilterIndicator(); updateTable(); renderAllCharts();
@@ -829,6 +919,8 @@
 
         filtered.forEach(t => {
             if (!t._ur) return;
+            // NUEVO: aplicar filtro de rango de horas
+            if (!passesURRange(t.hora)) return;
             const s = t._ur.targetSkill;
             if (!stats[s]) return;
             const mov = normalizeMobile(t.movil) || t.movil;
@@ -860,8 +952,13 @@
 
         if (currentUniqueReincidenteFilter) {
             const f = currentUniqueReincidenteFilter;
-            html += `<div style="background:#fff3cd; color:#333; padding:6px 10px; border-radius:6px; margin-bottom:10px; font-size:.8rem;">
-                🎯 Filtro activo: <strong>${f.label} @ ${f.hora}:00</strong>
+            html += `<div style="background:#fff3cd; color:#333; padding:6px 10px; border-radius:6px; margin-bottom:8px; font-size:.8rem;">
+                🎯 Filtro punto: <strong>${f.label} @ ${f.hora}:00</strong>
+            </div>`;
+        }
+        if (isURRangeActive()) {
+            html += `<div style="background:#e3f2fd; color:#333; padding:6px 10px; border-radius:6px; margin-bottom:10px; font-size:.8rem;">
+                🕐 Rango de horas: <strong>${currentURHourFrom}:00 → ${currentURHourTo}:00</strong>
             </div>`;
         }
 
@@ -907,7 +1004,7 @@
         body.innerHTML = html;
     }
 
-    // ============ GRÁFICA ÚNICA vs REINCIDENTE ============
+    // ============ GRÁFICA ÚNICA vs REINCIDENTE (con filtro de rango de horas) ============
     function renderTransfersUniqueReincidenteChart(data) {
         const canvasEl = document.getElementById('transfersUniqueReincidenteChart');
         if (!canvasEl) return;
@@ -926,6 +1023,8 @@
             totalMatched++;
             skillsFound[t._ur.targetSkill].add(t.skill);
             if (t.hora < 0 || t.hora >= 24) return;
+            // NUEVO: aplicar filtro de rango de horas
+            if (!passesURRange(t.hora)) return;
             if (t._ur.tipo === 'unica') { uniqueByHour[t._ur.targetSkill][t.hora]++; totalUnique++; }
             else { reincidenteByHour[t._ur.targetSkill][t.hora]++; totalReincidente++; }
         });
@@ -937,7 +1036,10 @@
             let extra = '';
             if (currentUniqueReincidenteFilter) {
                 const f = currentUniqueReincidenteFilter;
-                extra = `<br><span style="color:#ee2323;font-weight:bold;">🎯 Filtro activo: ${f.label} @ ${f.hora}:00 — mostrando solo esa serie</span>`;
+                extra += `<br><span style="color:#ee2323;font-weight:bold;">🎯 Filtro punto: ${f.label} @ ${f.hora}:00 — mostrando solo esa serie</span>`;
+            }
+            if (isURRangeActive()) {
+                extra += `<br><span style="color:#1E90FF;font-weight:bold;">🕐 Rango: ${currentURHourFrom}:00 → ${currentURHourTo}:00</span>`;
             }
             debugEl.innerHTML = `
                 <strong>Registros analizados:</strong> ${totalMatched} &nbsp;·&nbsp;
@@ -965,7 +1067,12 @@
 
         const datasets = defsToShow.map(def => {
             const horaSel = f ? f.hora : -1;
-            const pointRadius = def.data.map((_, i) => (horaSel === i) ? 11 : 3);
+            const pointRadius = def.data.map((v, i) => {
+                if (horaSel === i) return 11;
+                // Puntos fuera del rango se muestran más pequeños y translúcidos
+                if (isURRangeActive() && !passesURRange(i)) return 0;
+                return 3;
+            });
             const pointBg = def.data.map((_, i) => (horaSel === i) ? '#000' : def.color);
             const pointBd = def.data.map((_, i) => (horaSel === i) ? '#fff' : def.color);
             const pointBw = def.data.map((_, i) => (horaSel === i) ? 3 : 1);
@@ -982,9 +1089,12 @@
             };
         });
 
-        const titulo = f
-            ? `🎯 SOLO ${f.label} @ ${f.hora}:00 — clic de nuevo en el punto para quitar`
-            : 'Interacciones transferidas por hora - Única vs Reincidente (clic en un punto para filtrar)';
+        let titulo = 'Interacciones transferidas por hora - Única vs Reincidente (clic en un punto para filtrar)';
+        if (f) {
+            titulo = `🎯 SOLO ${f.label} @ ${f.hora}:00 — clic de nuevo en el punto para quitar`;
+        } else if (isURRangeActive()) {
+            titulo = `Interacciones transferidas por hora — Rango: ${currentURHourFrom}:00 → ${currentURHourTo}:00`;
+        }
 
         transfersUniqueReincidenteChartInstance = new Chart(ctx, {
             type: 'line',
@@ -999,6 +1109,8 @@
                     const def = defsToShow[el.datasetIndex];
                     if (!def) return;
                     const hora = el.index;
+                    // Ignorar clic si está fuera del rango activo
+                    if (isURRangeActive() && !passesURRange(hora)) return;
                     const cf = currentUniqueReincidenteFilter;
                     if (cf && cf.targetSkill === def.targetSkill && cf.tipo === def.tipo && cf.hora === hora) {
                         currentUniqueReincidenteFilter = null;
@@ -1021,6 +1133,7 @@
                                 const h = items[0].dataIndex;
                                 const cf = currentUniqueReincidenteFilter;
                                 if (cf && cf.targetSkill === def.targetSkill && cf.tipo === def.tipo && cf.hora === h) return '✓ Filtro activo (clic para quitar)';
+                                if (isURRangeActive() && !passesURRange(h)) return '⚠️ Fuera del rango activo';
                                 return '🖱️ Clic para mostrar SOLO este dato';
                             }
                         }
@@ -1035,7 +1148,6 @@
             }
         });
 
-        // Renderizar el card lateral con el resumen
         renderURSummaryCard(data);
     }
 
