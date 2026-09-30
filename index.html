@@ -197,12 +197,26 @@
             <div class="card mb-4">
                 <div class="card-header">Interacciones transferidas por hora - WhatsApp Multimedia y WhatsApp Móvil (Única vs Reincidente)</div>
                 <div class="card-body">
-                    <canvas id="transfersUniqueReincidenteChart"></canvas>
-                    <p class="text-muted mt-2 mb-0" style="font-size:.85rem;">
-                        💡 <strong>Única</strong> = primera transferencia del día para el mismo móvil+Skill. <strong>Reincidente</strong> = siguientes.
-                        <br>🖱️ <strong>Haz clic en un punto</strong> y la gráfica mostrará SOLO esa serie. Clic de nuevo en el mismo punto para quitar el filtro.
-                    </p>
-                    <p id="uniqueReincidenteDebug" class="mt-2 mb-0" style="font-size:.85rem;color:#555;"></p>
+                    <div class="row">
+                        <div class="col-12 col-lg-8 mb-3 mb-lg-0">
+                            <canvas id="transfersUniqueReincidenteChart"></canvas>
+                            <p class="text-muted mt-2 mb-0" style="font-size:.85rem;">
+                                💡 <strong>Única</strong> = primera transferencia del día para el mismo móvil+Skill. <strong>Reincidente</strong> = siguientes.
+                                <br>🖱️ <strong>Haz clic en un punto</strong> y la gráfica mostrará SOLO esa serie. Clic de nuevo en el mismo punto para quitar el filtro.
+                            </p>
+                            <p id="uniqueReincidenteDebug" class="mt-2 mb-0" style="font-size:.85rem;color:#555;"></p>
+                        </div>
+                        <div class="col-12 col-lg-4">
+                            <div class="card h-100" style="box-shadow:none; border:1px solid rgba(0,0,0,.08);">
+                                <div class="card-header" style="background-color:#ee2323 !important; color:#fff;">
+                                    <strong>📊 Resumen de Clientes</strong>
+                                </div>
+                                <div class="card-body" id="urSummaryCardBody" style="font-size:.9rem;">
+                                    <p class="text-muted mb-0">Sin datos para mostrar.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
             <div class="card mb-4">
@@ -283,7 +297,6 @@
     let currentTransferSkillFilter = new Set();
     let currentAdvisorFilter = new Set();
     let currentTransferHourFilter = null;
-    // Filtro drill-down de serie Única/Reincidente: { targetSkill, tipo, hora, label } o null
     let currentUniqueReincidenteFilter = null;
 
     let supervisorMap = new Map();
@@ -779,17 +792,6 @@
             });
         });
     }
-
-    function getTransfersURFiltered() {
-        if (!currentUniqueReincidenteFilter) return null;
-        const f = currentUniqueReincidenteFilter;
-        return allTransfers.filter(t =>
-            t._ur &&
-            t._ur.targetSkill === f.targetSkill &&
-            t._ur.tipo === f.tipo &&
-            t.hora === f.hora
-        );
-    }
     function applyURFilterIfActive(list) {
         if (!currentUniqueReincidenteFilter) return list;
         const f = currentUniqueReincidenteFilter;
@@ -801,7 +803,111 @@
         );
     }
 
-    // ============ GRÁFICA ÚNICA vs REINCIDENTE (CON DRILL-DOWN REAL) ============
+    // ============ RESUMEN DE CLIENTES ÚNICOS vs REINCIDENTES (CARD LATERAL) ============
+    function renderURSummaryCard(data) {
+        const body = document.getElementById('urSummaryCardBody');
+        if (!body) return;
+
+        const filtered = currentUniqueReincidenteFilter
+            ? data.filter(t =>
+                t._ur &&
+                t._ur.targetSkill === currentUniqueReincidenteFilter.targetSkill &&
+                t._ur.tipo === currentUniqueReincidenteFilter.tipo &&
+                t.hora === currentUniqueReincidenteFilter.hora
+            )
+            : data;
+
+        const skills = ['whatsapp multimedia', 'whatsapp movil'];
+        const skillNames = { 'whatsapp multimedia': 'WhatsApp Multimedia', 'whatsapp movil': 'WhatsApp Móvil' };
+        const skillColors = { 'whatsapp multimedia': '#1E90FF', 'whatsapp movil': '#27AE60' };
+
+        const stats = {};
+        skills.forEach(s => stats[s] = {
+            uniqueCount: 0, reincidenteCount: 0,
+            uniqueMobiles: new Set(), reincidenteMobiles: new Set()
+        });
+
+        filtered.forEach(t => {
+            if (!t._ur) return;
+            const s = t._ur.targetSkill;
+            if (!stats[s]) return;
+            const mov = normalizeMobile(t.movil) || t.movil;
+            if (t._ur.tipo === 'unica') {
+                stats[s].uniqueCount++;
+                stats[s].uniqueMobiles.add(mov);
+            } else {
+                stats[s].reincidenteCount++;
+                stats[s].reincidenteMobiles.add(mov);
+            }
+        });
+
+        const allUniqueMobiles = new Set();
+        const allReincidenteMobiles = new Set();
+        let totalUnique = 0, totalReincidente = 0;
+        skills.forEach(s => {
+            stats[s].uniqueMobiles.forEach(m => allUniqueMobiles.add(s + '|' + m));
+            stats[s].reincidenteMobiles.forEach(m => allReincidenteMobiles.add(s + '|' + m));
+            totalUnique += stats[s].uniqueCount;
+            totalReincidente += stats[s].reincidenteCount;
+        });
+
+        const isDark = document.body.classList.contains('dark');
+        const subtleBorder = isDark ? 'rgba(255,255,255,.12)' : 'rgba(0,0,0,.08)';
+        const subtleBg = isDark ? '#3a3a4d' : '#f8f9fa';
+        const mutedColor = isDark ? '#bbb' : '#888';
+
+        let html = '';
+
+        if (currentUniqueReincidenteFilter) {
+            const f = currentUniqueReincidenteFilter;
+            html += `<div style="background:#fff3cd; color:#333; padding:6px 10px; border-radius:6px; margin-bottom:10px; font-size:.8rem;">
+                🎯 Filtro activo: <strong>${f.label} @ ${f.hora}:00</strong>
+            </div>`;
+        }
+
+        skills.forEach(s => {
+            const st = stats[s];
+            html += `
+                <div style="margin-bottom:12px; padding-bottom:10px; border-bottom:1px solid ${subtleBorder};">
+                    <div style="font-weight:600; color:${skillColors[s]}; margin-bottom:6px;">
+                        ${skillNames[s]}
+                    </div>
+                    <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
+                        <span>Transferencias únicas:</span>
+                        <span><strong>${st.uniqueCount}</strong> <span style="color:${mutedColor}; font-size:.8rem;">· ${st.uniqueMobiles.size} clientes</span></span>
+                    </div>
+                    <div style="display:flex; justify-content:space-between;">
+                        <span>Transferencias reincidentes:</span>
+                        <span><strong>${st.reincidenteCount}</strong> <span style="color:${mutedColor}; font-size:.8rem;">· ${st.reincidenteMobiles.size} clientes</span></span>
+                    </div>
+                </div>`;
+        });
+
+        html += `
+            <div style="background:${subtleBg}; padding:10px; border-radius:8px;">
+                <div style="font-weight:700; margin-bottom:8px; color:#ee2323;">TOTAL GENERAL</div>
+                <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                    <span>🔵 Transferencias únicas:</span>
+                    <strong>${totalUnique}</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
+                    <span>👤 Clientes únicos:</span>
+                    <strong>${allUniqueMobiles.size}</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                    <span>🟠 Transferencias reincidentes:</span>
+                    <strong>${totalReincidente}</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between;">
+                    <span>👥 Clientes reincidentes:</span>
+                    <strong>${allReincidenteMobiles.size}</strong>
+                </div>
+            </div>`;
+
+        body.innerHTML = html;
+    }
+
+    // ============ GRÁFICA ÚNICA vs REINCIDENTE ============
     function renderTransfersUniqueReincidenteChart(data) {
         const canvasEl = document.getElementById('transfersUniqueReincidenteChart');
         if (!canvasEl) return;
@@ -824,7 +930,6 @@
             else { reincidenteByHour[t._ur.targetSkill][t.hora]++; totalReincidente++; }
         });
 
-        // Debug
         const debugEl = document.getElementById('uniqueReincidenteDebug');
         if (debugEl) {
             const mmL = Array.from(skillsFound['whatsapp multimedia']).join(' | ') || '(ninguna)';
@@ -854,7 +959,6 @@
         ];
 
         const f = currentUniqueReincidenteFilter;
-        // >>> CLAVE: si hay filtro activo, mostrar SOLO la serie seleccionada
         const defsToShow = f
             ? DATASET_DEFS.filter(d => d.targetSkill === f.targetSkill && d.tipo === f.tipo)
             : DATASET_DEFS;
@@ -889,7 +993,6 @@
                 responsive: true,
                 interaction: { mode: 'nearest', intersect: true },
                 onClick: (event, elements, chart) => {
-                    // Solo responde si se hace clic sobre un punto real
                     const points = chart.getElementsAtEventForMode(event, 'nearest', { intersect: true }, true);
                     if (points.length === 0) return;
                     const el = points[0];
@@ -931,6 +1034,9 @@
                 }
             }
         });
+
+        // Renderizar el card lateral con el resumen
+        renderURSummaryCard(data);
     }
 
     // ============ TRANSFERENCIAS ASESOR→ASESOR ============
@@ -1490,16 +1596,16 @@
             data: { labels: Array.from({length:24},(_,i)=>`${i}:00`), datasets: [{ label:'Errores', data: eBH, borderColor:'rgba(238,35,35,1)', backgroundColor:'rgba(238,35,35,0.15)', fill:true, tension:0.3, pointRadius:pR, pointBackgroundColor:pC, pointBorderColor:pBC, pointBorderWidth:2, pointHitRadius:12, borderWidth:2 }] },
             options: {
                 responsive: true,
-                onClick: (ev, els) => {
-                    if (els.length > 0) {
-                        const h = els[0].index;
-                        if (currentFilterHour === h && currentFilterHourCase === FILTER_CASE_ERRORS_HOURLY) { currentFilterHour=null; currentFilterHourSeries=null; currentFilterHourCase=null; }
-                        else {
-                            currentFilterCategory=null; currentFilterError=null; currentFilterActivation=null; currentFilterTimeOut=null;
-                            currentFilterHour = h; currentFilterHourSeries = 'error'; currentFilterHourCase = FILTER_CASE_ERRORS_HOURLY;
-                        }
-                        updateFilterIndicator(); updateTable(); renderAllCharts();
+                onClick: (ev, els, chart) => {
+                    const pts = chart.getElementsAtEventForMode(ev, 'nearest', { intersect: true }, true);
+                    if (pts.length === 0) return;
+                    const h = pts[0].index;
+                    if (currentFilterHour === h && currentFilterHourCase === FILTER_CASE_ERRORS_HOURLY) { currentFilterHour=null; currentFilterHourSeries=null; currentFilterHourCase=null; }
+                    else {
+                        currentFilterCategory=null; currentFilterError=null; currentFilterActivation=null; currentFilterTimeOut=null;
+                        currentFilterHour = h; currentFilterHourSeries = 'error'; currentFilterHourCase = FILTER_CASE_ERRORS_HOURLY;
                     }
+                    updateFilterIndicator(); updateTable(); renderAllCharts();
                 },
                 plugins: {
                     title: { display: true, text: titulo, color: tC },
