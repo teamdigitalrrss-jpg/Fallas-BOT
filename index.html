@@ -144,6 +144,7 @@
                 <div class="col-12 col-md-6 mb-4"><div class="card"><div class="card-header">Soporte Hogar por Hora</div><div class="card-body"><canvas id="hourlyChartSoporte"></canvas></div></div></div>
                 <div class="col-12 col-md-6 mb-4"><div class="card"><div class="card-header">Consulta de factura por Hora</div><div class="card-body"><canvas id="hourlyChartFactura"></canvas></div></div></div>
                 <div class="col-12 col-md-6 mb-4"><div class="card"><div class="card-header">Consumo móvil por Hora</div><div class="card-body"><canvas id="hourlyChartConsumo"></canvas></div></div></div>
+                <div class="col-12 col-md-6 mb-4"><div class="card"><div class="card-header">Suspensión por robo por Hora</div><div class="card-body"><canvas id="hourlyChartSuspension"></canvas></div></div></div>
             </div>
         </div>
 
@@ -198,7 +199,6 @@
             <div class="card mb-4">
                 <div class="card-header">Interacciones transferidas por hora - WhatsApp Multimedia y WhatsApp Móvil (Única vs Reincidente)</div>
                 <div class="card-body">
-                    <!-- NUEVO: Controles de filtro por rango de horas -->
                     <div class="row mb-3 g-2 align-items-end">
                         <div class="col-6 col-md-3">
                             <label for="urHourFromFilter" class="form-label fw-bold mb-1" style="font-size:.85rem;">🕐 Hora desde</label>
@@ -316,7 +316,6 @@
     let currentAdvisorFilter = new Set();
     let currentTransferHourFilter = null;
     let currentUniqueReincidenteFilter = null;
-    // NUEVO: rango de horas para la gráfica Única vs Reincidente
     let currentURHourFrom = 0;
     let currentURHourTo = 23;
 
@@ -341,6 +340,9 @@
     const EFFECTIVE_PHRASE1 = "Bienvenido a Claro", EFFECTIVE_PHRASE2 = "El proceso de activaci";
     const TIMEOUT_PHRASE1 = "Lo sentimos", TIMEOUT_PHRASE2 = "el tiempo de espera ha finalizado";
     const BOT_GREETING = "¡Hola! Soy ClaroBot";
+    const DUI_ILEGIBLE_PHRASE = "Parece que la foto de tu DUI frontal es ilegible";
+    const SUSPENSION_PROCESO_PHRASE = "La solicitud de suspensión";
+    const SUSPENDIDO_PHRASE = "queda suspendido exitosamente.";
 
     const TRANSFER_PATTERNS = [
         /Bot\s+transfiere\s+a\s+Skill\s*:?\s*([^\n\r]+)/i,
@@ -421,14 +423,13 @@
     function limpiarSkill(skill) {
         if (!skill) return '(Sin skill)';
         let s = String(skill);
-        s = s.replace(/m\s*[?�]\s*vil/gi, 'Móvil');
+        s = s.replace(/m\s*[? ]\s*vil/gi, 'Móvil');
         s = s.replace(/m\s+vil/gi, 'Móvil');
         s = s.replace(/\bmovil\b/gi, 'Móvil');
         s = s.replace(/\bmóvil\b/gi, 'Móvil');
         return s.replace(/\s+/g, ' ').trim() || '(Sin skill)';
     }
 
-    // NUEVO: helpers para el rango de horas
     function isURRangeActive() {
         return currentURHourFrom !== 0 || currentURHourTo !== 23;
     }
@@ -661,6 +662,9 @@
         const eN1 = normalizeForSearch(ERROR_PHRASE_1), eN2 = normalizeForSearch(ERROR_PHRASE_2);
         const eN3 = normalizeForSearch(ERROR_PHRASE_3), eN4 = normalizeForSearch(ERROR_PHRASE_4);
         const ef1 = normalizeForSearch(EFFECTIVE_PHRASE1), ef2 = normalizeForSearch(EFFECTIVE_PHRASE2);
+        const duiN = normalizeForSearch(DUI_ILEGIBLE_PHRASE);
+        const suspProcesoN = normalizeForSearch(SUSPENSION_PROCESO_PHRASE);
+        const suspendidoN = normalizeForSearch(SUSPENDIDO_PHRASE);
         const mIM = new Map();
         allRows.forEach(row => {
             const mR = String(row[colInfo.movil] || '').trim();
@@ -669,7 +673,8 @@
             if (!mIM.has(k)) mIM.set(k, {
                 effectiveByBotCount:0, effectiveByAsesorCount:0, hasTimeOut:false,
                 isActivaChip:false, hasError:false, activationText:'',
-                firstFechaCompleta:'', redSocial: getRedSocial(mR)
+                firstFechaCompleta:'', redSocial: getRedSocial(mR), hasDuiIlegible:false,
+                hasSuspensionProceso:false, hasSuspendido:false
             });
             const info = mIM.get(k);
             const ag = String(row[colInfo.agente] || '').trim().toUpperCase();
@@ -685,6 +690,9 @@
             }
             if (nT.includes(normalizeForSearch(TIMEOUT_PHRASE1)) && nT.includes(normalizeForSearch(TIMEOUT_PHRASE2))) info.hasTimeOut = true;
             if (nT.includes(normalizeForSearch("tu Chip Claro")) && nT.includes(normalizeForSearch("completa tu documento"))) info.isActivaChip = true;
+            if (nT.includes(duiN)) info.hasDuiIlegible = true;
+            if (nT.includes(suspProcesoN)) info.hasSuspensionProceso = true;
+            if (nT.includes(suspendidoN)) info.hasSuspendido = true;
         });
         const botRows = allRows.filter(row => isBotRemoto(row[colInfo.remoto]));
         const cM = new Map();
@@ -699,7 +707,7 @@
         });
         let tR = [];
         cM.forEach((conv, k) => {
-            const mI = mIM.get(k) || { effectiveByBotCount:0, effectiveByAsesorCount:0, hasTimeOut:false, isActivaChip:false, hasError:false, activationText:'', redSocial:'WhatsApp' };
+            const mI = mIM.get(k) || { effectiveByBotCount:0, effectiveByAsesorCount:0, hasTimeOut:false, isActivaChip:false, hasError:false, activationText:'', redSocial:'WhatsApp', hasDuiIlegible:false, hasSuspensionProceso:false, hasSuspendido:false };
             const dC = [];
             for (let cat of CATEGORIES) {
                 let mT = null;
@@ -730,7 +738,10 @@
                     textosPorCategoria: tPC, error: mI.hasError, timeOut: mI.hasTimeOut,
                     tipoActivacion: tA, esActivaChip: mI.isActivaChip,
                     effectiveByBotCount: mI.effectiveByBotCount,
-                    effectiveByAsesorCount: mI.effectiveByAsesorCount
+                    effectiveByAsesorCount: mI.effectiveByAsesorCount,
+                    hasDuiIlegible: mI.hasDuiIlegible,
+                    hasSuspensionProceso: mI.hasSuspensionProceso,
+                    hasSuspendido: mI.hasSuspendido
                 });
             }
         });
@@ -893,7 +904,7 @@
         );
     }
 
-    // ============ RESUMEN DE CLIENTES ÚNICOS vs REINCIDENTES (CARD LATERAL) ============
+    // ============ RESUMEN DE CLIENTES ÚNICOS vs REINCIDENTES ============
     function renderURSummaryCard(data) {
         const body = document.getElementById('urSummaryCardBody');
         if (!body) return;
@@ -919,7 +930,6 @@
 
         filtered.forEach(t => {
             if (!t._ur) return;
-            // NUEVO: aplicar filtro de rango de horas
             if (!passesURRange(t.hora)) return;
             const s = t._ur.targetSkill;
             if (!stats[s]) return;
@@ -1004,7 +1014,7 @@
         body.innerHTML = html;
     }
 
-    // ============ GRÁFICA ÚNICA vs REINCIDENTE (con filtro de rango de horas) ============
+    // ============ GRÁFICA ÚNICA vs REINCIDENTE ============
     function renderTransfersUniqueReincidenteChart(data) {
         const canvasEl = document.getElementById('transfersUniqueReincidenteChart');
         if (!canvasEl) return;
@@ -1023,7 +1033,6 @@
             totalMatched++;
             skillsFound[t._ur.targetSkill].add(t.skill);
             if (t.hora < 0 || t.hora >= 24) return;
-            // NUEVO: aplicar filtro de rango de horas
             if (!passesURRange(t.hora)) return;
             if (t._ur.tipo === 'unica') { uniqueByHour[t._ur.targetSkill][t.hora]++; totalUnique++; }
             else { reincidenteByHour[t._ur.targetSkill][t.hora]++; totalReincidente++; }
@@ -1069,7 +1078,6 @@
             const horaSel = f ? f.hora : -1;
             const pointRadius = def.data.map((v, i) => {
                 if (horaSel === i) return 11;
-                // Puntos fuera del rango se muestran más pequeños y translúcidos
                 if (isURRangeActive() && !passesURRange(i)) return 0;
                 return 3;
             });
@@ -1109,7 +1117,6 @@
                     const def = defsToShow[el.datasetIndex];
                     if (!def) return;
                     const hora = el.index;
-                    // Ignorar clic si está fuera del rango activo
                     if (isURRangeActive() && !passesURRange(hora)) return;
                     const cf = currentUniqueReincidenteFilter;
                     if (cf && cf.targetSkill === def.targetSkill && cf.tipo === def.tipo && cf.hora === hora) {
@@ -1225,7 +1232,8 @@
         if (e.length === 0) e = [['Sin datos', 0]];
         const labels = e.map(([k])=>k), values = e.map(([,v])=>v), keys = e.map(([k])=>k);
         const tC = getChartTextColor(), gC = getChartGridColor();
-        const bgs = keys.map(k => (currentAdvisorFilter.size > 0 && !currentAdvisorFilter.has(k)) ? hexToRgba(getAdvisorColor(k),0.25) : getAdvisorColor(k));
+        const bgs = keys.map(k => (currentAdvisorFilter.size > 0 && !currentAdvisorFilter.has(k)) ?
+hexToRgba(getAdvisorColor(k),0.25) : getAdvisorColor(k));
         const bds = keys.map(k => currentAdvisorFilter.has(k) ? '#000' : getAdvisorColor(k));
         const bws = keys.map(k => currentAdvisorFilter.has(k) ? 3 : 1);
         advisorTransfersBarChartInstance = new Chart(ctx, {
@@ -1637,7 +1645,7 @@
                     renderBotOptionsHourlyChart(allBotOptions);
                     renderBotOptionsChart(allBotOptions);
                 },
-                plugins: {
+               plugins: {
                     title: { display: true, text: titulo, color: tC },
                     tooltip: { mode: 'nearest', intersect: true, callbacks: { afterBody: items => currentFilterBotOptions.has(catA[items[0].datasetIndex]) ? '✓ Categoría filtrada (clic para quitar)' : 'Clic para filtrar por esta categoría' } },
                     legend: { position: 'top', labels: { color: tC, boxWidth: 12, font: { size: 11 } } },
@@ -1668,7 +1676,13 @@
     function renderAllCharts() {
         const fD = getFilteredResults();
         const tS = {}, eS = {}, toS = {}, aB = {}, aA = {}, aAF = {};
-        CATEGORIES.forEach(c => { tS[c.category]=0; eS[c.category]=0; toS[c.category]=0; aB[c.category]=0; aA[c.category]=0; aAF[c.category]=0; });
+        // NUEVO: acumuladores para las nuevas series del gráfico de barras
+        const duiIlegible = {}, enProceso = {}, suspendido = {};
+        CATEGORIES.forEach(c => {
+            tS[c.category]=0; eS[c.category]=0; toS[c.category]=0;
+            aB[c.category]=0; aA[c.category]=0; aAF[c.category]=0;
+            duiIlegible[c.category]=0; enProceso[c.category]=0; suspendido[c.category]=0;
+        });
         let totalAF = 0;
         fD.forEach(r => { if (r.tipoActivacion === 'asesor' && !r.esActivaChip) totalAF += r.effectiveByAsesorCount || 0; });
         aAF["Activa tu Chip"] = totalAF;
@@ -1679,13 +1693,19 @@
                     if (r.error) eS[c]++;
                     if (r.timeOut) toS[c]++;
                     if (c === "Activa tu Chip") {
-                        if (r.esActivaChip) { aB[c] += r.effectiveByBotCount||0; aA[c] += r.effectiveByAsesorCount||0; }
-                        else aAF[c] += r.effectiveByAsesorCount||0;
+                        if (r.esActivaChip) {
+                            aB[c] += r.effectiveByBotCount||0; aA[c] += r.effectiveByAsesorCount||0;
+                            if (r.hasDuiIlegible) duiIlegible[c]++;
+                        } else aAF[c] += r.effectiveByAsesorCount||0;
+                    }
+                    if (c === "Suspensión por robo") {
+                        if (r.hasSuspensionProceso) enProceso[c]++;
+                        if (r.hasSuspendido) suspendido[c]++;
                     }
                 }
             });
         });
-        renderChart(tS, eS, toS, aB, aA, aAF);
+        renderChart(tS, eS, toS, aB, aA, aAF, duiIlegible, enProceso, suspendido);
         renderErrorsHourlyChart(fD);
         renderHourlyCharts(fD);
     }
@@ -1734,10 +1754,11 @@
         });
     }
     function renderHourlyCharts(data) {
-        renderHourlyChart('hourlyChartChip', 'Activa tu Chip', data, ['total','error','timeout','bot','asesor','asesor_fuera']);
+        renderHourlyChart('hourlyChartChip', 'Activa tu Chip', data, ['total','error','timeout','bot','asesor','asesor_fuera','dui_ilegible']);
         renderHourlyChart('hourlyChartSoporte', 'Soporte Hogar', data.filter(r => r.categoria.includes('Soporte Hogar')), ['total','error','timeout']);
         renderHourlyChart('hourlyChartFactura', 'Consulta de factura', data.filter(r => r.categoria.includes('Consulta de factura')), ['total','error','timeout']);
         renderHourlyChart('hourlyChartConsumo', 'Consumo móvil', data.filter(r => r.categoria.includes('Consumo móvil')), ['total','error','timeout']);
+        renderHourlyChart('hourlyChartSuspension', 'Suspensión por robo', data.filter(r => r.categoria.includes('Suspensión por robo')), ['total','error','timeout','en_proceso','suspendido']);
     }
     function getChartTextColor() { return document.body.classList.contains('dark') ? '#f0f0f0' : '#333'; }
     function getChartGridColor() { return '#FFF5F5'; }
@@ -1749,6 +1770,9 @@
         const hours = Array.from({length:24},(_,i)=>i);
         const tBH = new Array(24).fill(0), eBH = new Array(24).fill(0), toBH = new Array(24).fill(0);
         const bBH = new Array(24).fill(0), aBH = new Array(24).fill(0), afBH = new Array(24).fill(0);
+        const duiBH = new Array(24).fill(0);
+        const procesoBH = new Array(24).fill(0);
+        const suspendidoBH = new Array(24).fill(0);
         results.forEach(r => {
             const h = r.hora;
             if (h >= 0 && h < 24) {
@@ -1756,7 +1780,12 @@
                     if (r.esActivaChip) {
                         tBH[h]++; if (r.error) eBH[h]++; if (r.timeOut) toBH[h]++;
                         bBH[h] += r.effectiveByBotCount || 0; aBH[h] += r.effectiveByAsesorCount || 0;
+                        if (r.hasDuiIlegible) duiBH[h]++;
                     } else afBH[h] += r.effectiveByAsesorCount || 0;
+                } else if (caseName === 'Suspensión por robo') {
+                    tBH[h]++; if (r.error) eBH[h]++; if (r.timeOut) toBH[h]++;
+                    if (r.hasSuspensionProceso) procesoBH[h]++;
+                    if (r.hasSuspendido) suspendidoBH[h]++;
                 } else {
                     tBH[h]++; if (r.error) eBH[h]++; if (r.timeOut) toBH[h]++;
                 }
@@ -1775,6 +1804,9 @@
         if (seriesArray.includes('bot')) datasets.push(mk('Activaciones BOT', bBH, 'rgba(54,162,235,1)'));
         if (seriesArray.includes('asesor')) datasets.push(mk('Activación Asesor', aBH, 'rgba(255,159,64,1)'));
         if (seriesArray.includes('asesor_fuera')) datasets.push(mk('Activación Asesor (Fuera)', afBH, 'rgba(153,102,255,1)'));
+        if (seriesArray.includes('dui_ilegible')) datasets.push(mk('DUI ilegible', duiBH, 'rgba(199,21,133,1)'));
+        if (seriesArray.includes('en_proceso')) datasets.push(mk('En proceso', procesoBH, 'rgba(255,193,7,1)'));
+        if (seriesArray.includes('suspendido')) datasets.push(mk('Suspendido', suspendidoBH, 'rgba(40,167,69,1)'));
         hourlyCharts[canvasId] = new Chart(ctx, {
             type: 'line',
             data: { labels: hours.map(h => `${h}:00`), datasets },
@@ -1801,7 +1833,7 @@
             }
         });
     }
-    function renderChart(tS, eS, toS, aB, aA, aAF) {
+    function renderChart(tS, eS, toS, aB, aA, aAF, duiIlegible, enProceso, suspendido) {
         const ctx = document.getElementById('myChart').getContext('2d');
         if (myChart) myChart.destroy();
         const cats = Object.keys(tS);
@@ -1809,6 +1841,10 @@
         const bots = cats.map(c => c === "Activa tu Chip" ? aB[c] : null);
         const ase = cats.map(c => c === "Activa tu Chip" ? aA[c] : null);
         const afu = cats.map(c => c === "Activa tu Chip" ? aAF[c] : null);
+        // NUEVO: mapeo de las nuevas series (solo en sus respectivas categorías)
+        const dui = cats.map(c => c === "Activa tu Chip" ? duiIlegible[c] : null);
+        const proc = cats.map(c => c === "Suspensión por robo" ? enProceso[c] : null);
+        const susp = cats.map(c => c === "Suspensión por robo" ? suspendido[c] : null);
         const tC = getChartTextColor(), gC = getChartGridColor();
         const c3D = (color) => {
             const c = document.createElement('canvas').getContext('2d');
@@ -1827,7 +1863,10 @@
                     { label:'Time Out', data: touts, backgroundColor: c3D('rgba(255,165,0,0.9)'), borderColor:'rgba(255,165,0,1)', borderWidth:1, borderRadius:6 },
                     { label:'Activaciones BOT', data: bots, backgroundColor: c3D('rgba(54,162,235,0.9)'), borderColor:'rgba(54,162,235,1)', borderWidth:1, borderRadius:6 },
                     { label:'Activación Asesor', data: ase, backgroundColor: c3D('rgba(255,159,64,0.9)'), borderColor:'rgba(255,159,64,1)', borderWidth:1, borderRadius:6 },
-                    { label:'Activación Asesor (Fuera)', data: afu, backgroundColor: c3D('rgba(153,102,255,0.9)'), borderColor:'rgba(153,102,255,1)', borderWidth:1, borderRadius:6 }
+                    { label:'Activación Asesor (Fuera)', data: afu, backgroundColor: c3D('rgba(153,102,255,0.9)'), borderColor:'rgba(153,102,255,1)', borderWidth:1, borderRadius:6 },
+                    { label:'DUI ilegible', data: dui, backgroundColor: c3D('rgba(199,21,133,0.9)'), borderColor:'rgba(199,21,133,1)', borderWidth:1, borderRadius:6 },
+                    { label:'En proceso', data: proc, backgroundColor: c3D('rgba(255,193,7,0.9)'), borderColor:'rgba(255,193,7,1)', borderWidth:1, borderRadius:6 },
+                    { label:'Suspendido', data: susp, backgroundColor: c3D('rgba(40,167,69,0.9)'), borderColor:'rgba(40,167,69,1)', borderWidth:1, borderRadius:6 }
                 ]
             },
             options: {
@@ -1843,6 +1882,9 @@
                     else if (dI === 3) { currentFilterCategory="Activa tu Chip"; currentFilterError=null; currentFilterActivation='bot'; currentFilterTimeOut=null; }
                     else if (dI === 4) { currentFilterCategory="Activa tu Chip"; currentFilterError=null; currentFilterActivation='asesor'; currentFilterTimeOut=null; }
                     else if (dI === 5) { currentFilterCategory=null; currentFilterError=null; currentFilterActivation='asesor_fuera'; currentFilterTimeOut=null; }
+                    else if (dI === 6) { currentFilterCategory="Activa tu Chip"; currentFilterError=null; currentFilterActivation='dui_ilegible'; currentFilterTimeOut=null; }
+                    else if (dI === 7) { currentFilterCategory="Suspensión por robo"; currentFilterError=null; currentFilterActivation='en_proceso'; currentFilterTimeOut=null; }
+                    else if (dI === 8) { currentFilterCategory="Suspensión por robo"; currentFilterError=null; currentFilterActivation='suspendido'; currentFilterTimeOut=null; }
                     currentFilterHour=null; currentFilterHourSeries=null; currentFilterHourCase=null;
                     updateFilterIndicator(); updateTable(); renderAllCharts();
                 },
@@ -1876,6 +1918,9 @@
             else if (currentFilterHourSeries === 'bot') f = f.filter(r => r.tipoActivacion === 'bot');
             else if (currentFilterHourSeries === 'asesor') f = f.filter(r => r.tipoActivacion === 'asesor' && r.esActivaChip);
             else if (currentFilterHourSeries === 'asesor_fuera') f = f.filter(r => r.tipoActivacion === 'asesor' && !r.esActivaChip);
+            else if (currentFilterHourSeries === 'dui_ilegible') f = f.filter(r => r.hasDuiIlegible === true);
+            else if (currentFilterHourSeries === 'en_proceso') f = f.filter(r => r.hasSuspensionProceso === true);
+            else if (currentFilterHourSeries === 'suspendido') f = f.filter(r => r.hasSuspendido === true);
             return f;
         }
         if (currentFilterCategory) f = f.filter(r => r.categoria.split(' / ').map(s => s.trim()).includes(currentFilterCategory));
@@ -1885,6 +1930,10 @@
                 if (currentFilterActivation === 'bot') return r.tipoActivacion === 'bot';
                 if (currentFilterActivation === 'asesor') return r.tipoActivacion === 'asesor' && r.esActivaChip;
                 if (currentFilterActivation === 'asesor_fuera') return r.tipoActivacion === 'asesor' && !r.esActivaChip;
+                // NUEVO: filtros desde el gráfico de barras
+                if (currentFilterActivation === 'dui_ilegible') return r.hasDuiIlegible === true;
+                if (currentFilterActivation === 'en_proceso') return r.hasSuspensionProceso === true;
+                if (currentFilterActivation === 'suspendido') return r.hasSuspendido === true;
                 return false;
             });
         }
@@ -1924,13 +1973,16 @@
             if (currentFilterHour !== null && currentFilterHourSeries !== null && currentFilterHourCase !== null) {
                 if (currentFilterHourCase === FILTER_CASE_ERRORS_HOURLY) parts.push(`Errores en la hora = ${currentFilterHour}:00`);
                 else {
-                    const sN = { total:'Total', error:'Error', timeout:'Time Out', bot:'Activaciones BOT', asesor:'Activación Asesor', asesor_fuera:'Activación Asesor (Fuera)' };
-                    parts.push(`Hora = ${currentFilterHour}:00, Serie = ${sN[currentFilterHourSeries]}, Categoría = ${currentFilterHourCase}`);
+                    const sN = { total:'Total', error:'Error', timeout:'Time Out', bot:'Activaciones BOT', asesor:'Activación Asesor', asesor_fuera:'Activación Asesor (Fuera)', dui_ilegible:'DUI ilegible', en_proceso:'En proceso', suspendido:'Suspendido' };
+                    parts.push(`Hora = ${currentFilterHour}:00, Serie = ${sN[currentFilterHourSeries] || currentFilterHourSeries}, Categoría = ${currentFilterHourCase}`);
                 }
             } else {
                 if (currentFilterCategory) parts.push(`Categoría = ${currentFilterCategory}`);
                 if (currentFilterError !== null) parts.push(`Error = ${currentFilterError?'Sí':'No'}`);
-                if (currentFilterActivation) parts.push(`Activación = ${currentFilterActivation==='bot'?'BOT':currentFilterActivation==='asesor'?'Asesor':'Asesor Fuera'}`);
+                if (currentFilterActivation) {
+                    const aN = { bot:'BOT', asesor:'Asesor', asesor_fuera:'Asesor Fuera', dui_ilegible:'DUI ilegible', en_proceso:'En proceso', suspendido:'Suspendido' };
+                    parts.push(`Activación = ${aN[currentFilterActivation] || currentFilterActivation}`);
+                }
                 if (currentFilterTimeOut !== null) parts.push(`TimeOut = ${currentFilterTimeOut?'Sí':'No'}`);
             }
             ind.textContent = 'Filtro: ' + parts.join(', ');
