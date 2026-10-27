@@ -731,15 +731,18 @@
             else if (mI.effectiveByBotCount > 0) tA = 'bot';
             if (dC.length > 0 || (mI.effectiveByAsesorCount > 0 && !mI.isActivaChip)) {
                 const fC = conv.fechaCompleta || mI.firstFechaCompleta;
+                // NUEVA REGLA: si hubo activación efectiva por BOT, se excluyen Time Out y DUI ilegible
+                const hasEffectiveBot = mI.effectiveByBotCount > 0;
                 tR.push({
                     fecha: fC.split(' ')[0], hora: extractHour(fC), movil: conv.movil,
                     redSocial: mI.redSocial, categoria: catStr,
                     texto: dC.length > 0 ? dC[0].text : mI.activationText,
-                    textosPorCategoria: tPC, error: mI.hasError, timeOut: mI.hasTimeOut,
+                    textosPorCategoria: tPC, error: mI.hasError,
+                    timeOut: hasEffectiveBot ? false : mI.hasTimeOut,
                     tipoActivacion: tA, esActivaChip: mI.isActivaChip,
                     effectiveByBotCount: mI.effectiveByBotCount,
                     effectiveByAsesorCount: mI.effectiveByAsesorCount,
-                    hasDuiIlegible: mI.hasDuiIlegible,
+                    hasDuiIlegible: hasEffectiveBot ? false : mI.hasDuiIlegible,
                     hasSuspensionProceso: mI.hasSuspensionProceso,
                     hasSuspendido: mI.hasSuspendido
                 });
@@ -1676,7 +1679,6 @@ hexToRgba(getAdvisorColor(k),0.25) : getAdvisorColor(k));
     function renderAllCharts() {
         const fD = getFilteredResults();
         const tS = {}, eS = {}, toS = {}, aB = {}, aA = {}, aAF = {};
-        // NUEVO: acumuladores para las nuevas series del gráfico de barras
         const duiIlegible = {}, enProceso = {}, suspendido = {};
         CATEGORIES.forEach(c => {
             tS[c.category]=0; eS[c.category]=0; toS[c.category]=0;
@@ -1841,7 +1843,6 @@ hexToRgba(getAdvisorColor(k),0.25) : getAdvisorColor(k));
         const bots = cats.map(c => c === "Activa tu Chip" ? aB[c] : null);
         const ase = cats.map(c => c === "Activa tu Chip" ? aA[c] : null);
         const afu = cats.map(c => c === "Activa tu Chip" ? aAF[c] : null);
-        // NUEVO: mapeo de las nuevas series (solo en sus respectivas categorías)
         const dui = cats.map(c => c === "Activa tu Chip" ? duiIlegible[c] : null);
         const proc = cats.map(c => c === "Suspensión por robo" ? enProceso[c] : null);
         const susp = cats.map(c => c === "Suspensión por robo" ? suspendido[c] : null);
@@ -1930,7 +1931,6 @@ hexToRgba(getAdvisorColor(k),0.25) : getAdvisorColor(k));
                 if (currentFilterActivation === 'bot') return r.tipoActivacion === 'bot';
                 if (currentFilterActivation === 'asesor') return r.tipoActivacion === 'asesor' && r.esActivaChip;
                 if (currentFilterActivation === 'asesor_fuera') return r.tipoActivacion === 'asesor' && !r.esActivaChip;
-                // NUEVO: filtros desde el gráfico de barras
                 if (currentFilterActivation === 'dui_ilegible') return r.hasDuiIlegible === true;
                 if (currentFilterActivation === 'en_proceso') return r.hasSuspensionProceso === true;
                 if (currentFilterActivation === 'suspendido') return r.hasSuspendido === true;
